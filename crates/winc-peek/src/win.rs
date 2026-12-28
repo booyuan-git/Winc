@@ -311,7 +311,7 @@ fn first_selected_file(browser: &IWebBrowserApp) -> Option<PathBuf> {
     // SAFETY: Valid `IShellBrowser`.
     let view = unsafe { shell_browser.QueryActiveShellView() }.ok()?;
     // SAFETY: Valid `IShellView`.
-    let data: IDataObject = unsafe { view.GetItemObject(SVGIO_SELECTION.0 as u32) }.ok()?;
+    let data: IDataObject = unsafe { view.GetItemObject(SVGIO_SELECTION) }.ok()?;
 
     let format = FORMATETC {
         cfFormat: CF_HDROP.0,
