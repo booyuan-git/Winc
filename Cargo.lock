@@ -3481,6 +3481,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "winc-peek"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "winc-preview"
 version = "0.0.0"
 dependencies = [

@@ -263,6 +263,22 @@ impl App {
             return;
         }
 
+        if self.one_off.preview
+            && matches!(event.logical_key, Key::Named(NamedKey::Escape))
+            && !cmd
+            && !self.pointer.modifiers.control_key()
+            && !self.pointer.modifiers.alt_key()
+            && !self.pointer.modifiers.shift_key()
+            && self.focus == Focus::Editor
+            && !self.overlays.has_dialog()
+            && !self.overlays.picker.open
+            && !self.settings.open
+            && self.popup().is_none()
+        {
+            self.request_quit();
+            return;
+        }
+
         match self.focus {
             Focus::Editor if self.preview_has_focus() => {
                 self.page_key(&event.logical_key);

@@ -29,6 +29,8 @@ const STDIN_LIMIT: usize = 256 << 20;
 pub struct OneOff {
     /// `--wait` 等待的标签；标签全部关闭、且 `pending` 为 0 后退出。
     pub waiting: Option<HashSet<DocumentId>>,
+    /// 是否为 `--preview` 无状态快速预览模式：按裸 `Esc` 直接关闭窗口。
+    pub preview: bool,
     /// `--wait` 仍在后台比较的命令行 `--diff` 的对数：各对打开标签或读取失败之前继续等待。
     pending: usize,
     /// 等待的标签已全部关闭、退出尚未开始：处理完当前事件后退出（见 [`App::finish_waiting`]）。
@@ -64,6 +66,7 @@ impl App {
     /// 在 [`App::open_diffs`] 之前调用：`--diff` 的各对在后台比较，标签打开后再加入等待
     /// （见 [`App::diff_resolved`]）。
     pub(crate) fn start_one_off(&mut self, args: &Args) {
+        self.one_off.preview = args.preview;
         if args.stdin {
             let index = self.editor.show_output(stdin_title(), "");
             let id = self.editor.documents[index].id;

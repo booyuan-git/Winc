@@ -453,6 +453,7 @@ cmd-cli-usage =
                             Three-way merge, resolving conflicts in the result file (e.g. git mergetool: winc -w -m "$LOCAL" "$REMOTE" "$BASE" "$MERGED")
       -a, --add             Add folders to the current window’s project (e.g. winc -a .)
       -w, --wait            Exit after all of the files’ tabs are closed (e.g. git config core.editor "winc -w")
+      --preview             Stateless quick preview: no session, no recents, no plugins; Esc closes the window
       -n, --new-instance    Start a separate process instead of handing off to the running Winc
       -h, --help            Show this help
       -v, --version         Show the version
@@ -460,12 +461,13 @@ cmd-cli-unknown-option = Unrecognized option “{ $flag }”
 cmd-cli-bad-link = Can’t open the link “{ $link }”: expected winc://file/ followed by an absolute path
 cmd-cli-bad-ssh = Can’t open “{ $link }”: expected ssh://[user@]host[:port]/absolute-path
 cmd-cli-ssh-mixed = ssh:// arguments must all name the same host and can’t be mixed with local paths
-cmd-cli-ssh-one-off = --wait and - can’t be used with ssh:// arguments
+cmd-cli-ssh-one-off = --wait, --preview and - can’t be used with ssh:// arguments
 cmd-cli-ssh-folders = Only one ssh:// argument can be a folder; the others must be files in it
 cmd-cli-add-needs-folder = --add requires a folder
-cmd-cli-add-conflicting-option = --wait, --diff, --merge and - can’t be used with --add
+cmd-cli-add-conflicting-option = --wait, --preview, --diff, --merge and - can’t be used with --add
 cmd-cli-add-not-folder = “{ $path }” isn’t an existing local folder; --add adds folders only
 cmd-cli-wait-needs-file = --wait requires a file
+cmd-cli-preview-needs-file = --preview requires a file
 cmd-cli-diff-needs-files = --diff requires two files
 cmd-cli-diff-not-file = “{ $path }” doesn’t exist or isn’t a file; --diff compares existing files only
 cmd-cli-merge-needs-files = --merge requires four files: current, incoming, base and result

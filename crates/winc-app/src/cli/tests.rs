@@ -242,3 +242,22 @@ fn numbers_after_a_file_are_its_line_and_column() {
     }
     assert_eq!(args(&["--", "a.rs", "2"]).unwrap().targets.len(), 2);
 }
+
+/// `--preview` 是无状态的一次性预览模式：需要指定文件，不与 `--add` 或 `ssh://` 混用。
+#[test]
+fn preview_mode_is_one_off_and_validates_inputs() {
+    let parsed = args(&["--preview", "notes.md"]).unwrap();
+    assert!(parsed.preview);
+    assert!(parsed.one_off());
+    assert_eq!(parsed.targets, [at("notes.md", None, None)]);
+
+    let missing = args(&["--preview"]).unwrap_err();
+    assert!(missing.contains("--preview"), "{missing}");
+
+    let with_add = args(&["--preview", "--add", "dir"]).unwrap_err();
+    assert!(with_add.contains("--preview"), "{with_add}");
+
+    let with_ssh = args(&["--preview", "ssh://host/srv/a.rs"]).unwrap_err();
+    assert!(with_ssh.contains("--preview"), "{with_ssh}");
+}
+

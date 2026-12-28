@@ -69,6 +69,8 @@ pub struct Args {
     pub merges: Vec<Merge>,
     /// `-w`、`--wait`：所有给出的文件的标签关闭后才退出。
     pub wait: bool,
+    /// `--preview`：无状态快速预览模式（不记录现场、不加入最近列表、不加载插件、按 `Esc` 退出）。
+    pub preview: bool,
     /// 是否读取标准输入（`-`）。
     pub stdin: bool,
     /// 是否只显示用法（`-h`、`--help`）。
@@ -86,11 +88,11 @@ pub struct Args {
 }
 
 impl Args {
-    /// 是否为一次性的临时打开（`--wait` 或读取标准输入）。
+    /// 是否为一次性的临时打开（`--wait`、`--preview` 或读取标准输入）。
     ///
     /// 临时打开不恢复上次的现场，也不修改已保存的现场。
     pub fn one_off(&self) -> bool {
-        self.wait || self.stdin
+        self.wait || self.stdin || self.preview
     }
 }
 
@@ -120,6 +122,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
                 }
                 Some("-w" | "--wait") => {
                     parsed.wait = true;
+                    continue;
+                }
+                Some("--preview") => {
+                    parsed.preview = true;
                     continue;
                 }
                 // 其后的两个参数是要比较的文件：不拆出行号，以 `-` 开头也不当作选项。
@@ -242,6 +248,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     let waits_for = !parsed.targets.is_empty() || !parsed.diffs.is_empty();
     if parsed.wait && !waits_for && !parsed.stdin {
         return Err(format!("{}\n\n{}", t!("cmd-cli-wait-needs-file"), usage()));
+    }
+    if parsed.preview && !waits_for {
+        return Err(format!(
+            "{}\n\n{}",
+            t!("cmd-cli-preview-needs-file"),
+            usage()
+        ));
     }
     Ok(parsed)
 }
@@ -442,7 +455,7 @@ fn check_remote(parsed: &Args) -> Result<(), String> {
     if compared || remote.any(|at| at.is_none_or(|at| at.target != first.target)) {
         return Err(t!("cmd-cli-ssh-mixed").to_owned());
     }
-    if parsed.wait || parsed.stdin {
+    if parsed.wait || parsed.stdin || parsed.preview {
         return Err(t!("cmd-cli-ssh-one-off").to_owned());
     }
     // 同一个目录写了几次仍是一个目录。

@@ -453,6 +453,7 @@ cmd-cli-usage =
                             三路合并，在结果文件中解决冲突（例如 git mergetool：winc -w -m "$LOCAL" "$REMOTE" "$BASE" "$MERGED"）
       -a, --add             将目录添加到当前窗口的项目中（例如 winc -a .）
       -w, --wait            文件的标签页全部关闭后再退出（例如 git config core.editor "winc -w"）
+      --preview             无状态快速预览：不记录现场、不加入最近列表、不加载插件；按 Esc 关闭窗口
       -n, --new-instance    不复用正在运行的 Winc，启动新进程（例如在 Winc 的终端中运行开发版本）
       -h, --help            显示帮助
       -v, --version         显示版本号
@@ -460,12 +461,13 @@ cmd-cli-unknown-option = 无法识别的选项「{ $flag }」
 cmd-cli-bad-link = 无法打开链接「{ $link }」：应为 winc://file/ 加绝对路径
 cmd-cli-bad-ssh = 无法打开「{ $link }」：应为 ssh://[用户@]主机[:端口]/绝对路径
 cmd-cli-ssh-mixed = ssh:// 参数必须指向同一台主机，且不能与本机路径一起使用
-cmd-cli-ssh-one-off = --wait 和 - 不能用于 ssh:// 参数
+cmd-cli-ssh-one-off = --wait、--preview 和 - 不能用于 ssh:// 参数
 cmd-cli-ssh-folders = ssh:// 参数中只能有一个目录，其余应为其中的文件
 cmd-cli-add-needs-folder = --add 需要指定目录
-cmd-cli-add-conflicting-option = --wait、--diff、--merge 和 - 不能与 --add 一起使用
+cmd-cli-add-conflicting-option = --wait、--preview、--diff、--merge 和 - 不能与 --add 一起使用
 cmd-cli-add-not-folder = 「{ $path }」不是已有的本机目录，--add 只能添加目录
 cmd-cli-wait-needs-file = --wait 需要指定文件
+cmd-cli-preview-needs-file = --preview 需要指定文件
 cmd-cli-diff-needs-files = --diff 需要指定两个文件
 cmd-cli-diff-not-file = 「{ $path }」不存在或不是文件，--diff 只能比较已有的文件
 cmd-cli-merge-needs-files = --merge 需要依次指定当前、对方、共同祖先和结果四个文件
