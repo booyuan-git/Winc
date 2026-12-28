@@ -28,7 +28,7 @@ use windows::Win32::System::Ole::{CF_HDROP, ReleaseStgMedium};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE,
+    EnableWindow, GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     DragQueryFileW, ExtractIconExW, HDROP, IShellBrowser, IShellWindows, IWebBrowserApp, NIF_ICON,
@@ -38,7 +38,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, EnableWindow, FindWindowExW, FindWindowW, GUITHREADINFO,
+    DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW, GUITHREADINFO,
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HICON, IDC_ARROW,
     IDI_APPLICATION, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT, LoadCursorW, LoadIconW,
