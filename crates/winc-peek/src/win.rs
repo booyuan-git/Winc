@@ -23,10 +23,10 @@ use windows::Win32::UI::Shell::{
     SVGIO_SELECTION, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GUITHREADINFO, GetClassNameW, GetForegroundWindow,
-    GetGUIThreadInfo, GetMessageW, GetWindowThreadProcessId, KBDLLHOOKSTRUCT, MSG, PostMessageW,
-    PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WM_APP, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN,
+    CallNextHookEx, DispatchMessageW, FindWindowExW, GUITHREADINFO, GetClassNameW,
+    GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowThreadProcessId, IsWindowVisible,
+    KBDLLHOOKSTRUCT, MSG, PostMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 use windows::core::{Interface, w};
 
@@ -253,6 +253,31 @@ fn spawn_preview(path: &Path) -> Option<Child> {
     Command::new(exe).arg("--preview").arg(path).spawn().ok()
 }
 
+/// Finds the active `ShellTabWindowClass` child window inside a Windows 11 tabbed Explorer window.
+fn find_active_explorer_tab(fg: HWND) -> Option<HWND> {
+    let mut prev: Option<HWND> = None;
+    let mut first: Option<HWND> = None;
+    loop {
+        // SAFETY: Enumerating child windows of `fg` matching `ShellTabWindowClass`.
+        let Ok(child) = (unsafe { FindWindowExW(Some(fg), prev, w!("ShellTabWindowClass"), None) })
+        else {
+            break;
+        };
+        if child.is_invalid() {
+            break;
+        }
+        if first.is_none() {
+            first = Some(child);
+        }
+        // SAFETY: Checking visibility of a valid child window handle.
+        if unsafe { IsWindowVisible(child) }.as_bool() {
+            return Some(child);
+        }
+        prev = Some(child);
+    }
+    first
+}
+
 /// Queries the first selected file path in File Explorer or on the Desktop via COM.
 fn selected_path_for_window(fg: HWND) -> Option<PathBuf> {
     let class = window_class(fg);
@@ -280,6 +305,8 @@ fn selected_path_for_window(fg: HWND) -> Option<PathBuf> {
         return first_selected_file(&browser);
     }
 
+    let active_tab = find_active_explorer_tab(fg);
+
     // SAFETY: Calling `Count` on a valid `IShellWindows` interface.
     let count = unsafe { shell_windows.Count() }.ok()?;
     for index in 0..count {
@@ -295,9 +322,26 @@ fn selected_path_for_window(fg: HWND) -> Option<PathBuf> {
         let Ok(handle) = (unsafe { browser.HWND() }) else {
             continue;
         };
-        if handle.0 == fg.0 as isize {
-            return first_selected_file(&browser);
+        if handle.0 != fg.0 as isize {
+            continue;
         }
+        let Ok(provider) = browser.cast::<IServiceProvider>() else {
+            continue;
+        };
+        // SAFETY: Querying `IShellBrowser` via `SID_STopLevelBrowser`.
+        let Ok(shell_browser) = (unsafe { provider.QueryService::<IShellBrowser>(&SID_STopLevelBrowser) }) else {
+            continue;
+        };
+        if let Some(active_tab) = active_tab {
+            // SAFETY: Valid `IShellBrowser`.
+            let Ok(tab_hwnd) = (unsafe { shell_browser.GetWindow() }) else {
+                continue;
+            };
+            if tab_hwnd != active_tab {
+                continue;
+            }
+        }
+        return first_selected_file_from_browser(&shell_browser);
     }
 
     None
@@ -307,7 +351,13 @@ fn selected_path_for_window(fg: HWND) -> Option<PathBuf> {
 fn first_selected_file(browser: &IWebBrowserApp) -> Option<PathBuf> {
     let provider: IServiceProvider = browser.cast().ok()?;
     // SAFETY: Querying `IShellBrowser` via `SID_STopLevelBrowser`.
-    let shell_browser: IShellBrowser = unsafe { provider.QueryService(&SID_STopLevelBrowser) }.ok()?;
+    let shell_browser: IShellBrowser =
+        unsafe { provider.QueryService(&SID_STopLevelBrowser) }.ok()?;
+    first_selected_file_from_browser(&shell_browser)
+}
+
+/// Extracts the first selected file path from an `IShellBrowser`.
+fn first_selected_file_from_browser(shell_browser: &IShellBrowser) -> Option<PathBuf> {
     // SAFETY: Valid `IShellBrowser`.
     let view = unsafe { shell_browser.QueryActiveShellView() }.ok()?;
     // SAFETY: Valid `IShellView`.
