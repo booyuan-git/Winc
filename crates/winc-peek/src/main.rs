@@ -1,12 +1,20 @@
 //! Lightweight Windows Spacebar quick-preview launcher for Winc.
 //!
-//! Listens for bare `Space` presses in File Explorer and on the Desktop using a
-//! low-level keyboard hook (`WH_KEYBOARD_LL`), reads the selected file path via
-//! COM `IShellWindows` without touching the clipboard, and launches
-//! `winc.exe --preview "<file>"` in stateless mode.
+//! Features:
+//! - Low-level keyboard hook (`WH_KEYBOARD_LL`) for bare `Space` in File Explorer and Desktop.
+//! - Active-tab detection for Windows 11 tabbed File Explorer via `ShellTabWindowClass`.
+//! - Clipboard-free COM `IShellWindows` selection lookup.
+//! - System tray icon with context menu and native Win32 settings dialog.
+//! - Configurable file extension associations, auto-start on boot, and Start Menu registration.
+//! - Relaunching when already running opens the Settings window.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(windows, allow(unsafe_code))]
+
+mod config;
+
+#[cfg(windows)]
+mod registry;
 
 #[cfg(windows)]
 mod win;
@@ -18,5 +26,6 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
+    let _cfg = config::Config::load();
     eprintln!("winc-peek is only supported on Windows.");
 }
