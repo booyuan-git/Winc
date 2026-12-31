@@ -158,6 +158,7 @@ impl App {
                 | Drag::GitPanelDivider { .. }
                 | Drag::SplitDivider { .. }
                 | Drag::MarkdownTocDivider { .. }
+                | Drag::PdfStripDivider { .. }
                 | Drag::PaneDivider { .. }
                 | Drag::TerminalSplit { .. }
                 | Drag::TerminalGroupSplit { .. }

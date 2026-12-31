@@ -73,26 +73,133 @@ fn recolor_dark_in_place(pixels: &mut Pixels, bg: [u8; 3], fg: [u8; 3]) {
     }
 }
 
+/// Minimum body width (logical pixels) required for two-page spread mode; narrower views
+/// automatically fall back to a single column without altering the user preference.
+pub(crate) const TWO_PAGE_MIN_WIDTH: f32 = 520.0;
+/// Default width (logical pixels) for the left Pages / Chapters navigation strip;
+/// shared by both tabs so switching does not jump.
+pub(crate) const STRIP_DEFAULT_WIDTH: f32 = 200.0;
+/// Minimum and maximum widths (logical pixels) when dragging the left navigation strip edge.
+pub(crate) const STRIP_MIN_WIDTH: f32 = 136.0;
+pub(crate) const STRIP_MAX_WIDTH: f32 = 420.0;
+
+/// Groups pages into reading rows of one page `(i, None)` or two side-by-side pages `(i, Some(j))`.
+///
+/// In two-page mode, a 2-page document pairs both pages when neither is landscape; documents with
+/// 3 or more pages keep page 0 as a solo cover and pair subsequent pages. Landscape pages always
+/// occupy their own row to avoid shrinking them too small.
+pub(crate) fn page_rows(pages: &[PageSize], two_page: bool) -> Vec<(usize, Option<usize>)> {
+    if !two_page || pages.len() <= 1 {
+        return (0..pages.len()).map(|i| (i, None)).collect();
+    }
+    let is_wide = |i: usize| pages[i].width > pages[i].height * 1.1;
+    let mut rows = Vec::with_capacity(pages.len());
+    let mut i = 0;
+    if pages.len() >= 3 {
+        rows.push((0, None));
+        i = 1;
+    }
+    while i < pages.len() {
+        if i + 1 < pages.len() && !is_wide(i) && !is_wide(i + 1) {
+            rows.push((i, Some(i + 1)));
+            i += 2;
+        } else {
+            rows.push((i, None));
+            i += 1;
+        }
+    }
+    rows
+}
+
+/// Returns the row `(left, optional_right)` containing `page`, or `(page, None)` if out of range.
+pub(crate) fn spread_of(pages: &[PageSize], page: usize, two_page: bool) -> (usize, Option<usize>) {
+    page_rows(pages, two_page)
+        .into_iter()
+        .find(|&(a, b)| a == page || b == Some(page))
+        .unwrap_or((page, None))
+}
+
 /// 各页在内容中的位置（逻辑像素，相对内容左上角），以及内容的宽度和高度。
 ///
-/// 页面都按最宽的一页缩放到同一比例：倍数 `zoom` 为 1 时最宽的页适应宽度 `width`，不超过
-/// [`MAX_PAGE_WIDTH`]。放大后比 `width` 宽的页可以横向滚动。
-pub(crate) fn page_rects(pages: &[PageSize], width: f32, zoom: f32) -> (Vec<Rect>, f32, f32) {
-    let widest = pages.iter().map(|p| p.width).fold(0.0, f64::max).max(1.0);
-    let shown = (width - PAD * 2.0).clamp(1.0, MAX_PAGE_WIDTH) * zoom;
-    let content = width.max(shown + PAD * 2.0);
-    let scale = f64::from(shown) / widest;
-    let mut y = PAD;
-    let rects = pages
+/// In single-page fit-width mode at `zoom = 1`, matches the original behavior: the widest page
+/// fits `width` up to [`MAX_PAGE_WIDTH`]. Fit-page mode also constrains height to `height`.
+/// Two-page mode pairs rows side by side and falls back to single column below [`TWO_PAGE_MIN_WIDTH`].
+pub(crate) fn page_rects_with(
+    pages: &[PageSize],
+    width: f32,
+    height: f32,
+    zoom: f32,
+    fit_page: bool,
+    two_page: bool,
+) -> (Vec<Rect>, f32, f32) {
+    let spread = two_page && width >= TWO_PAGE_MIN_WIDTH;
+    let rows = page_rows(pages, spread);
+    let has_pair = rows.iter().any(|&(_, b)| b.is_some());
+    let gap_pad = if has_pair { GAP } else { 0.0 };
+    let widest_row = rows
         .iter()
-        .map(|page| {
-            let (w, h) = ((page.width * scale) as f32, (page.height * scale) as f32);
-            let rect = Rect::new((content - w) / 2.0, y, w, h);
-            y += h + GAP;
-            rect
+        .map(|&(a, b)| match b {
+            Some(b) => pages[a].width + pages[b].width,
+            None => pages[a].width,
         })
-        .collect();
-    (rects, content, y - GAP + PAD)
+        .fold(0.0, f64::max)
+        .max(1.0);
+    let avail_w = (width - PAD * 2.0 - gap_pad).max(1.0);
+    let pad_y = if fit_page && height > 0.0 { GAP } else { PAD };
+    let row_gap = if fit_page && height > 0.0 { PAD } else { GAP };
+    let scale = if fit_page && height > 0.0 {
+        let tallest_row = rows
+            .iter()
+            .map(|&(a, b)| match b {
+                Some(b) => pages[a].height.max(pages[b].height),
+                None => pages[a].height,
+            })
+            .fold(0.0, f64::max)
+            .max(1.0);
+        let avail_h = (height - pad_y * 2.0).max(1.0);
+        let scale_w = f64::from(avail_w) / widest_row;
+        let scale_h = f64::from(avail_h) / tallest_row;
+        scale_w.min(scale_h) * f64::from(zoom)
+    } else {
+        let max_w = if has_pair {
+            MAX_PAGE_WIDTH * 2.0
+        } else {
+            MAX_PAGE_WIDTH
+        };
+        let shown = avail_w.clamp(1.0, max_w) * zoom;
+        f64::from(shown) / widest_row
+    };
+    let max_content_row = rows
+        .iter()
+        .map(|&(a, b)| match b {
+            Some(b) => ((pages[a].width + pages[b].width) * scale) as f32 + GAP,
+            None => (pages[a].width * scale) as f32,
+        })
+        .fold(0.0, f32::max);
+    let content = width.max(max_content_row + PAD * 2.0);
+    let mut rects = vec![Rect::default(); pages.len()];
+    let mut y = pad_y;
+    for (a, b) in rows {
+        let (wa, ha) = (
+            (pages[a].width * scale) as f32,
+            (pages[a].height * scale) as f32,
+        );
+        if let Some(b) = b {
+            let (wb, hb) = (
+                (pages[b].width * scale) as f32,
+                (pages[b].height * scale) as f32,
+            );
+            let row_w = wa + GAP + wb;
+            let x = (content - row_w) / 2.0;
+            rects[a] = Rect::new(x, y, wa, ha);
+            rects[b] = Rect::new(x + wa + GAP, y, wb, hb);
+            y += ha.max(hb) + row_gap;
+        } else {
+            rects[a] = Rect::new((content - wa) / 2.0, y, wa, ha);
+            y += ha + row_gap;
+        }
+    }
+    (rects, content, y - row_gap + pad_y)
 }
 
 /// 阅读位置：视口顶边所在的页（页号从 0 起），以及视口顶边到该页顶边的距离与页高之比。
@@ -182,17 +289,23 @@ fn open_document(
     Document::open(path).map(PagedDocument::Pdf)
 }
 
-/// 右下角工具栏上的按钮。
+/// Toolbar and top-bar buttons for the PDF preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PdfTool {
-    /// 显示或隐藏缩略图栏。
-    Thumbnails,
+    /// Toggles the left Pages / Chapters navigation strip.
+    Outline,
     /// 缩小一档。
     ZoomOut,
-    /// 当前倍数，点击后还原为适应宽度。
+    /// Current zoom percentage; clicking resets to fit-width or fit-page.
     ZoomReset,
     /// 放大一档。
     ZoomIn,
+    /// Toggles between fit-width and fit-page scaling.
+    Fit,
+    /// Toggles between single-page and two-page spread layout.
+    TwoPage,
+    /// Toggles between continuous scrolling and paged (one row at a time) view.
+    Paged,
     /// 在深色主题下切换页面是否按深色重着色（关闭时保持白底原色）。
     Colors,
 }
@@ -314,6 +427,23 @@ pub(crate) struct PdfPreview {
     /// 缩略图栏的滚动位置和内容总高度（逻辑像素）。
     pub strip_scroll: f32,
     pub strip_height: f32,
+    /// Scroll offset and total content height for the outline list (logical pixels).
+    pub outline_scroll: f32,
+    pub outline_height: f32,
+    /// Temporary width while dragging the left navigation strip edge (logical pixels).
+    strip_width: Option<f32>,
+    /// Whether fit-page scaling is active (synced each frame with `State::pdf_fit_page`).
+    pub fit_page: bool,
+    /// Whether two-page spread mode is active (synced each frame with `State::pdf_two_page`).
+    pub two_page: bool,
+    /// Whether the left navigation strip displays the outline tab (synced each frame with `State::pdf_outline_tab`).
+    pub outline_tab: bool,
+    /// Whether paged (single row at a time) mode is active (synced each frame with `State::pdf_paged`).
+    pub paged: bool,
+    /// Accumulated vertical wheel delta in paged mode (logical pixels); flips rows past threshold.
+    page_wheel: f32,
+    /// Bounds of the PDF action button group at the trailing end of the tab bar (window coordinates).
+    pub top_bar: Rect,
     /// 上一帧的当前页（视口中线所在的页）；改变时缩略图栏滚动到该页。
     pub current: usize,
     /// 右下角工具栏的显示状态。
@@ -362,6 +492,15 @@ impl Default for PdfPreview {
             thumbs: HashMap::new(),
             strip_scroll: 0.0,
             strip_height: 0.0,
+            outline_scroll: 0.0,
+            outline_height: 0.0,
+            strip_width: None,
+            fit_page: false,
+            two_page: false,
+            outline_tab: false,
+            paged: false,
+            page_wheel: 0.0,
+            top_bar: Rect::default(),
             current: 0,
             tools: tools::Tools::default(),
             synced: None,
@@ -452,6 +591,10 @@ impl PdfPreview {
         self.thumbs.clear();
         self.strip_scroll = 0.0;
         self.strip_height = 0.0;
+        self.outline_scroll = 0.0;
+        self.outline_height = 0.0;
+        self.top_bar = Rect::default();
+        self.page_wheel = 0.0;
         self.current = 0;
         self.tools = tools::Tools::default();
     }
@@ -496,12 +639,37 @@ impl PdfPreview {
             .flatten()
     }
 
-    /// 各页在当前倍数下的位置；文档还没打开时为 `None`。
+    /// Syncs the current view mode flags (fit-page, two-page, outline tab, paged mode).
+    pub(crate) fn sync_view_mode(
+        &mut self,
+        fit_page: bool,
+        two_page: bool,
+        outline_tab: bool,
+        paged: bool,
+    ) {
+        self.fit_page = fit_page;
+        self.two_page = two_page;
+        self.outline_tab = outline_tab;
+        self.paged = paged;
+    }
+
+    /// Page rectangles for the current zoom and layout mode; `None` before the document opens.
     fn current_rects(&self) -> Option<Vec<Rect>> {
         let Some(Ok(pages)) = self.pages.as_ref() else {
             return None;
         };
-        Some(page_rects(pages, self.body().w, self.zoom).0)
+        let body = self.body();
+        Some(
+            page_rects_with(
+                pages,
+                body.w,
+                body.h,
+                self.zoom,
+                self.fit_page,
+                self.two_page,
+            )
+            .0,
+        )
     }
 
     /// 滚动到第 `page` 页（从 0 起）内比例 `top` 处，上方留出页间距。
@@ -557,13 +725,27 @@ impl PdfPreview {
     pub(crate) fn lay_out(&mut self, pages: &[PageSize], width: f32) -> (Vec<Rect>, f32) {
         let motion = self.zoom_motion;
         let zoom = motion.map_or(self.zoom, |m| m.clock.between(m.from, self.zoom));
-        let (rects, content, height) = page_rects(pages, width, zoom);
+        let (rects, content, height) = page_rects_with(
+            pages,
+            width,
+            self.area.h,
+            zoom,
+            self.fit_page,
+            self.two_page,
+        );
         (self.width, self.height) = (content, height);
         // 记录的页号超出页数（文件已被替换）时不恢复。
         if let Some((page, at)) = self.restore.take()
             && let Some(rect) = rects.get(page)
         {
-            self.scroll = rect.y + at * rect.h;
+            if self.paged {
+                self.current = page;
+                self.scroll = 0.0;
+            } else if self.fit_page && at == 0.0 {
+                self.scroll = (rect.y - GAP).max(0.0);
+            } else {
+                self.scroll = rect.y + at * rect.h;
+            }
         }
         if let Some(m) = motion {
             self.hold(&rects, m.page, m.at, m.anchor);
@@ -860,6 +1042,36 @@ impl App {
             return false;
         }
         // 翻一屏时与上一屏重叠一段，翻页后仍能看到上一屏末尾的内容。
+        if self.preview.pdf.paged {
+            match key {
+                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft | NamedKey::PageUp) => {
+                    self.step_pdf_row(false);
+                }
+                Key::Named(
+                    NamedKey::ArrowDown
+                    | NamedKey::ArrowRight
+                    | NamedKey::PageDown
+                    | NamedKey::Space,
+                ) => {
+                    self.step_pdf_row(true);
+                }
+                Key::Named(NamedKey::Home) => {
+                    self.preview.pdf.current = 0;
+                    self.preview.pdf.scroll = 0.0;
+                    self.preview.pdf.scroll_x = 0.0;
+                }
+                Key::Named(NamedKey::End) => {
+                    if let Some(Ok(pages)) = self.preview.pdf.pages.as_ref() {
+                        self.preview.pdf.current = pages.len().saturating_sub(1);
+                    }
+                    self.preview.pdf.scroll = 0.0;
+                    self.preview.pdf.scroll_x = 0.0;
+                }
+                _ => return false,
+            }
+            self.request_redraw();
+            return true;
+        }
         let page = (self.preview.pdf.area.h - ARROW_STEP * 2.0).max(ARROW_STEP);
         let y = self.preview.pdf.scroll;
         // 方向键逐段滚动，直接到达；翻页和到两端的跳转平滑滚动。
@@ -878,6 +1090,32 @@ impl App {
         true
     }
 
+    /// Moves to the previous (`forward = false`) or next row (page or spread) in paged mode.
+    pub(in crate::app) fn step_pdf_row(&mut self, forward: bool) {
+        let Some(Ok(pages)) = self.preview.pdf.pages.as_ref() else {
+            return;
+        };
+        let body = self.preview.pdf.body();
+        let spread = self.preview.pdf.two_page && body.w >= TWO_PAGE_MIN_WIDTH;
+        let rows = page_rows(pages, spread);
+        let cur = self.preview.pdf.current;
+        let idx = rows
+            .iter()
+            .position(|&(a, b)| a == cur || b == Some(cur))
+            .unwrap_or(0);
+        let next = if forward {
+            (idx + 1).min(rows.len().saturating_sub(1))
+        } else {
+            idx.saturating_sub(1)
+        };
+        if let Some(&(first, _)) = rows.get(next) {
+            self.preview.pdf.current = first;
+            self.preview.pdf.scroll = 0.0;
+            self.preview.pdf.scroll_x = 0.0;
+            self.preview.pdf.page_wheel = 0.0;
+        }
+    }
+
     /// 把 PDF 预览滚动 `dy`（逻辑像素，向下滚动为负）。
     pub(crate) fn scroll_pdf(&mut self, dy: f32) {
         self.scroll_pdf_by(0.0, dy);
@@ -885,6 +1123,19 @@ impl App {
 
     /// 把 PDF 预览横向滚动 `dx`、竖直滚动 `dy`（逻辑像素，向右、向下滚动为负）。
     pub(crate) fn scroll_pdf_by(&mut self, dx: f32, dy: f32) {
+        if self.preview.pdf.paged {
+            let pdf = &mut self.preview.pdf;
+            let across = (pdf.width - pdf.body().w).max(0.0);
+            pdf.scroll_x = (pdf.scroll_x - dx).clamp(0.0, across);
+            pdf.page_wheel += dy;
+            if pdf.page_wheel <= -40.0 {
+                self.step_pdf_row(true);
+            } else if pdf.page_wheel >= 40.0 {
+                self.step_pdf_row(false);
+            }
+            self.request_redraw();
+            return;
+        }
         let pdf = &mut self.preview.pdf;
         pdf.scroll = (pdf.scroll - dy).clamp(0.0, pdf.max_scroll());
         let across = (pdf.width - pdf.body().w).max(0.0);
@@ -917,8 +1168,9 @@ impl App {
             .as_ref()
             .map_or(1.0, |renderer| renderer.scale());
         let old = self.preview.pdf.zoom;
+        let (fit_page, two_page) = (self.preview.pdf.fit_page, self.preview.pdf.two_page);
         let fits = |zoom: &f32| {
-            let (rects, ..) = page_rects(&pages, body.w, *zoom);
+            let (rects, ..) = page_rects_with(&pages, body.w, body.h, *zoom, fit_page, two_page);
             let pixels = |r: &Rect| f64::from(r.w * scale) * f64::from(r.h * scale);
             *zoom <= 1.0 || rects.iter().map(pixels).fold(0.0, f64::max) <= MAX_PAGE_PIXELS
         };
@@ -952,7 +1204,8 @@ impl App {
                     anchor,
                 });
                 if self.preview.pdf.zoom_motion.is_none() {
-                    let (after, ..) = page_rects(&pages, body.w, zoom);
+                    let (after, ..) =
+                        page_rects_with(&pages, body.w, body.h, zoom, fit_page, two_page);
                     self.preview.pdf.hold(&after, page, at, anchor);
                     self.preview.pdf.lay_out(&pages, body.w);
                 }
@@ -977,17 +1230,30 @@ impl App {
         }
     }
 
-    /// 把缩略图栏滚动 `dy`（逻辑像素，向下滚动为负）。
+    /// Scrolls the left strip by `dy` (logical pixels, negative scrolls down) for the active tab.
     pub(crate) fn scroll_pdf_strip(&mut self, dy: f32) {
         let pdf = &mut self.preview.pdf;
-        let max = (pdf.strip_height - pdf.strip.h).max(0.0);
-        pdf.strip_scroll = (pdf.strip_scroll - dy).clamp(0.0, max);
+        if pdf.outline_tab {
+            let max = (pdf.outline_height - pdf.strip.h).max(0.0);
+            pdf.outline_scroll = (pdf.outline_scroll - dy).clamp(0.0, max);
+        } else {
+            let max = (pdf.strip_height - pdf.strip.h).max(0.0);
+            pdf.strip_scroll = (pdf.strip_scroll - dy).clamp(0.0, max);
+        }
         self.request_redraw();
     }
 
     /// 把 PDF 预览滚动到第 `page` 页（从 0 起）内比例 `top` 处（到页面上沿的距离与页高之比），
     /// 上方留出页间距；点击大纲里的书签时调用。`top` 为 0 时与点击缩略图相同。
     pub(in crate::app) fn scroll_pdf_to_place(&mut self, page: usize, top: f32) {
+        if self.preview.pdf.paged {
+            self.preview.pdf.current = page;
+            self.preview.pdf.scroll = 0.0;
+            self.preview.pdf.scroll_x = 0.0;
+            self.preview.pdf.page_wheel = 0.0;
+            self.request_redraw();
+            return;
+        }
         let Some(rects) = self.preview.pdf.current_rects() else {
             return;
         };
@@ -999,11 +1265,16 @@ impl App {
     /// 各位置 `marks`（页、页内比例；页为 `usize::MAX` 的不算）中已经读到的最后一项的序号：
     /// 位置不低于视口上沿（留出跳转时的页间距）。滚到底时视口里露出的都算读到，末尾的几项
     /// 滚不到上沿。
-    pub(in crate::app) fn pdf_reached(
+    pub(crate) fn pdf_reached(
         &self,
         marks: impl DoubleEndedIterator<Item = (usize, f32)> + ExactSizeIterator,
     ) -> Option<usize> {
         let pdf = &self.preview.pdf;
+        if pdf.paged {
+            let cur = pdf.current;
+            let mut marks = marks;
+            return marks.rposition(|(page, _)| page != usize::MAX && page <= cur);
+        }
         let rects = pdf.current_rects()?;
         let max = pdf.max_scroll();
         let probe = if max > 0.0 && pdf.scroll >= max - 1.0 {
@@ -1023,11 +1294,117 @@ impl App {
         self.request_redraw();
     }
 
-    /// 显示或隐藏缩略图栏（带滑入、滑出的过渡），并记入状态文件。
+    /// Shows or hides the left navigation strip (thumbnails / chapters) with slide motion and persists it.
     pub(in crate::app) fn toggle_pdf_thumbnails(&mut self) {
         self.update_state(move |state| state.pdf_thumbnails_hidden = !state.pdf_thumbnails_hidden);
         let shown = !self.state.pdf_thumbnails_hidden;
         self.preview.pdf.strip_motion = self.clock(PDF_MOTION).map(|clock| (shown, clock));
+        self.request_redraw();
+    }
+
+    /// Switches the left strip tab (`chapters = true` for Chapters) and persists it.
+    pub(in crate::app) fn set_pdf_outline_tab(&mut self, chapters: bool) {
+        if self.state.pdf_outline_tab == chapters {
+            return;
+        }
+        self.update_state(move |state| state.pdf_outline_tab = chapters);
+        self.preview.pdf.outline_tab = chapters;
+        self.request_redraw();
+    }
+
+    /// Returns the current width of the PDF navigation strip (logical pixels), shared by both tabs.
+    pub(crate) fn pdf_strip_width(&self, area_w: f32) -> f32 {
+        let raw = self
+            .preview
+            .pdf
+            .strip_width
+            .or(self.state.pdf_strip_width)
+            .unwrap_or(STRIP_DEFAULT_WIDTH);
+        let max = STRIP_MAX_WIDTH.min((area_w - 280.0).max(STRIP_MIN_WIDTH));
+        raw.clamp(STRIP_MIN_WIDTH, max)
+    }
+
+    /// Resizes the PDF navigation strip while dragging its right edge.
+    pub(in crate::app) fn drag_pdf_strip(&mut self, width: f32) {
+        let area_w = self.preview.pdf.area.w;
+        let max = STRIP_MAX_WIDTH.min((area_w - 280.0).max(STRIP_MIN_WIDTH));
+        self.preview.pdf.strip_width = Some(width.clamp(STRIP_MIN_WIDTH, max).round());
+        self.request_redraw();
+    }
+
+    /// Persists the dragged PDF navigation strip width when dragging ends.
+    pub(in crate::app) fn remember_pdf_strip_width(&mut self) {
+        if let Some(width) = self.preview.pdf.strip_width.take() {
+            self.update_state(move |state| state.pdf_strip_width = Some(width));
+        }
+    }
+
+    /// Returns whether the right edge of the PDF navigation strip is currently being dragged.
+    pub(crate) fn dragging_pdf_strip(&self) -> bool {
+        matches!(self.pointer.drag, crate::app::Drag::PdfStripDivider { .. })
+    }
+
+    /// Toggles the left navigation strip from the top-bar outline button, keeping the last active tab.
+    pub(in crate::app) fn toggle_pdf_outline(&mut self) {
+        self.toggle_pdf_thumbnails();
+    }
+
+    /// Toggles between fit-width and fit-page scaling, resetting zoom to 100% and anchoring the current page.
+    pub(in crate::app) fn toggle_pdf_fit_page(&mut self) {
+        let fit_page = !self.state.pdf_fit_page;
+        let current = self.preview.pdf.current;
+        self.update_state(move |state| state.pdf_fit_page = fit_page);
+        let pdf = &mut self.preview.pdf;
+        pdf.fit_page = fit_page;
+        pdf.zoom = 1.0;
+        pdf.zoom_motion = None;
+        pdf.scroll_x = 0.0;
+        pdf.restore = Some((current, 0.0));
+        let msg = if fit_page {
+            winc_i18n::t!("preview-pdf-fit-page")
+        } else {
+            winc_i18n::t!("preview-pdf-fit-width")
+        };
+        self.flash(msg);
+        self.request_redraw();
+    }
+
+    /// Toggles between single-page and two-page spread layout, anchoring the current page.
+    pub(in crate::app) fn toggle_pdf_two_page(&mut self) {
+        let two_page = !self.state.pdf_two_page;
+        let current = self.preview.pdf.current;
+        self.update_state(move |state| state.pdf_two_page = two_page);
+        let pdf = &mut self.preview.pdf;
+        pdf.two_page = two_page;
+        pdf.zoom_motion = None;
+        pdf.scroll_x = 0.0;
+        pdf.restore = Some((current, 0.0));
+        let msg = if two_page {
+            winc_i18n::t!("preview-pdf-two-page")
+        } else {
+            winc_i18n::t!("preview-pdf-single-page")
+        };
+        self.flash(msg);
+        self.request_redraw();
+    }
+
+    /// Toggles between continuous scrolling and paged mode, anchoring the current page.
+    pub(in crate::app) fn toggle_pdf_paged(&mut self) {
+        let paged = !self.state.pdf_paged;
+        let current = self.preview.pdf.current;
+        self.update_state(move |state| state.pdf_paged = paged);
+        let pdf = &mut self.preview.pdf;
+        pdf.paged = paged;
+        pdf.zoom_motion = None;
+        pdf.scroll_x = 0.0;
+        pdf.page_wheel = 0.0;
+        pdf.restore = Some((current, 0.0));
+        let msg = if paged {
+            winc_i18n::t!("preview-pdf-paged")
+        } else {
+            winc_i18n::t!("preview-pdf-continuous")
+        };
+        self.flash(msg);
         self.request_redraw();
     }
 
@@ -1040,10 +1417,13 @@ impl App {
     /// 处理点击右下角工具栏上的按钮 `tool`。
     pub(in crate::app) fn press_pdf_tool(&mut self, tool: PdfTool) {
         match tool {
-            PdfTool::Thumbnails => self.toggle_pdf_thumbnails(),
+            PdfTool::Outline => self.toggle_pdf_outline(),
             PdfTool::ZoomOut => drop(self.zoom_pdf(Some(false), None)),
             PdfTool::ZoomReset => drop(self.zoom_pdf(None, None)),
             PdfTool::ZoomIn => drop(self.zoom_pdf(Some(true), None)),
+            PdfTool::Fit => self.toggle_pdf_fit_page(),
+            PdfTool::TwoPage => self.toggle_pdf_two_page(),
+            PdfTool::Paged => self.toggle_pdf_paged(),
             PdfTool::Colors => self.toggle_pdf_colors(),
         }
     }
@@ -1091,5 +1471,68 @@ mod tests {
         let expected = (rects[2].y + 0.25 * rects[2].h).clamp(0.0, pdf.max_scroll());
         assert!((pdf.scroll - expected).abs() < 0.01);
         assert!(pdf.scroll > rects[1].y);
+    }
+
+    fn portrait() -> PageSize {
+        PageSize {
+            width: 600.0,
+            height: 800.0,
+        }
+    }
+
+    fn landscape() -> PageSize {
+        PageSize {
+            width: 900.0,
+            height: 600.0,
+        }
+    }
+
+    #[test]
+    fn two_page_rows_pair_two_page_doc_and_keep_cover_on_longer_doc() {
+        let two = [portrait(), portrait()];
+        assert_eq!(page_rows(&two, true), vec![(0, Some(1))]);
+
+        let four = [portrait(), portrait(), portrait(), portrait()];
+        assert_eq!(
+            page_rows(&four, true),
+            vec![(0, None), (1, Some(2)), (3, None)]
+        );
+        assert_eq!(spread_of(&four, 1, true), (1, Some(2)));
+        assert_eq!(spread_of(&four, 2, true), (1, Some(2)));
+        assert_eq!(spread_of(&four, 0, true), (0, None));
+    }
+
+    #[test]
+    fn two_page_rows_isolate_landscape_pages() {
+        let mixed = [portrait(), portrait(), landscape(), portrait(), portrait()];
+        assert_eq!(
+            page_rows(&mixed, true),
+            vec![(0, None), (1, None), (2, None), (3, Some(4))]
+        );
+    }
+
+    #[test]
+    fn fit_page_constrains_height_and_two_page_falls_back_when_narrow() {
+        let pages = [portrait(), portrait(), portrait()];
+        let (fit_rects, _, _) = page_rects_with(&pages, 1200.0, 500.0, 1.0, true, false);
+        assert!(fit_rects[0].h <= 500.0 - GAP * 2.0 + 0.01);
+
+        let (wide_rects, _, _) = page_rects_with(&pages, 1200.0, 800.0, 1.0, false, true);
+        assert!((wide_rects[1].y - wide_rects[2].y).abs() < 0.01);
+        assert!(wide_rects[2].x > wide_rects[1].x + wide_rects[1].w);
+
+        let (narrow_rects, _, _) = page_rects_with(&pages, 400.0, 800.0, 1.0, false, true);
+        assert!(narrow_rects[2].y > narrow_rects[1].y + narrow_rects[1].h);
+    }
+
+    #[test]
+    fn fit_page_does_not_leak_next_page() {
+        let pages = [portrait(), portrait(), portrait()];
+        let vh = 600.0;
+        let (rects, _, _) = page_rects_with(&pages, 1200.0, vh, 1.0, true, false);
+        assert!((rects[0].h - (vh - GAP * 2.0)).abs() < 0.01);
+        let scroll = (rects[1].y - GAP).max(0.0);
+        // The next page's top edge must stay at or below the viewport bottom with no peek.
+        assert!(rects[2].y - scroll >= vh - 0.01);
     }
 }

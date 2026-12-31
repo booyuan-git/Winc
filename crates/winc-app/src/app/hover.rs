@@ -62,6 +62,12 @@ pub enum Hover {
     GifToggle,
     /// PDF 预览右下角工具栏上的按钮。
     PdfTool(crate::app::preview::pdf::PdfTool),
+    /// Pages / Chapters tab in the PDF navigation strip header (`true` for Chapters).
+    PdfStripTab(bool),
+    /// An outline entry in the PDF navigation strip (entry index).
+    PdfOutlineItem(usize),
+    /// Resize divider on the right edge of the PDF navigation strip.
+    PdfStripDivider,
     /// LaTeX 预览右上角的编译状态（有错误时）。
     LatexStatus,
     /// 行号栏里 LaTeX 编译出错的红点，参数是行（从 0 起）。

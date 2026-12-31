@@ -188,6 +188,21 @@ pub struct State {
     /// 深色主题下 PDF 预览是否保持页面原色（白底原图，避免照片反色失真）；默认按深色主题重着色。
     /// 所有窗口共用，下次启动沿用。
     pub pdf_original_colors: bool,
+    /// Whether PDF preview fits the whole page (or spread) inside the viewport instead of fitting width.
+    /// Shared across windows and persisted across restarts.
+    pub pdf_fit_page: bool,
+    /// Whether PDF preview displays two-page spreads; defaults to single-page layout.
+    /// Shared across windows and persisted across restarts.
+    pub pdf_two_page: bool,
+    /// Whether the PDF navigation strip shows the outline (chapters) tab instead of thumbnails.
+    /// Shared across windows and persisted across restarts.
+    pub pdf_outline_tab: bool,
+    /// Custom width of the PDF navigation strip (logical pixels); `None` uses the default width.
+    /// Shared across windows and persisted across restarts.
+    pub pdf_strip_width: Option<f32>,
+    /// Whether PDF preview uses paged (one row at a time) mode instead of continuous scrolling.
+    /// Shared across windows and persisted across restarts.
+    pub pdf_paged: bool,
     /// Markdown 预览左侧的标题列表是否钉住、一直展开；默认只在鼠标停留时展开。所有窗口共用，
     /// 下次启动沿用。
     pub markdown_toc_pinned: bool,
@@ -692,6 +707,11 @@ impl State {
             .unwrap_or(false);
         state.pdf_original_colors =
             root.get("pdfOriginalColors").and_then(Json::as_bool) == Some(true);
+        state.pdf_fit_page = root.get("pdfFitPage").and_then(Json::as_bool) == Some(true);
+        state.pdf_two_page = root.get("pdfTwoPage").and_then(Json::as_bool) == Some(true);
+        state.pdf_outline_tab = root.get("pdfOutlineTab").and_then(Json::as_bool) == Some(true);
+        state.pdf_strip_width = widths::read(root, "pdfStripWidth");
+        state.pdf_paged = root.get("pdfPaged").and_then(Json::as_bool) == Some(true);
         state.markdown_toc_pinned =
             root.get("markdownTocPinned").and_then(Json::as_bool) == Some(true);
         state.markdown_toc_width = widths::read(root, "markdownTocWidth");
@@ -956,6 +976,19 @@ impl State {
         }
         if self.pdf_original_colors {
             fields.push(("pdfOriginalColors", Json::Bool(true)));
+        }
+        if self.pdf_fit_page {
+            fields.push(("pdfFitPage", Json::Bool(true)));
+        }
+        if self.pdf_two_page {
+            fields.push(("pdfTwoPage", Json::Bool(true)));
+        }
+        if self.pdf_outline_tab {
+            fields.push(("pdfOutlineTab", Json::Bool(true)));
+        }
+        fields.extend(widths::json("pdfStripWidth", self.pdf_strip_width));
+        if self.pdf_paged {
+            fields.push(("pdfPaged", Json::Bool(true)));
         }
         if self.markdown_toc_pinned {
             fields.push(("markdownTocPinned", Json::Bool(true)));

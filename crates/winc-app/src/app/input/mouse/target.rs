@@ -171,6 +171,9 @@ impl App {
         if self.can_show_preview() {
             controls.push(l.preview);
         }
+        if self.preview.pdf.top_bar.w > 0.0 {
+            controls.push(self.preview.pdf.top_bar);
+        }
         if l.terminal_return.w > 0.0 {
             controls.push(l.terminal_return);
         }
@@ -353,11 +356,14 @@ impl App {
             Target::ImageHandle => Hover::ImageHandle,
             Target::MarkdownHandle(_) => Hover::None,
             Target::MarkdownInsert(element, side) => Hover::MarkdownInsert(element, side),
-            Target::MarkdownText(None) | Target::PdfThumb(_) | Target::Picture | Target::Table => {
+            Target::MarkdownText(None) | Target::PdfThumb(..) | Target::Picture | Target::Table => {
                 Hover::None
             }
             Target::GifToggle => Hover::GifToggle,
             Target::PdfTool(tool) => Hover::PdfTool(tool),
+            Target::PdfStripTab(chapters) => Hover::PdfStripTab(chapters),
+            Target::PdfOutlineItem(index, _, _) => Hover::PdfOutlineItem(index),
+            Target::PdfStripDivider => Hover::PdfStripDivider,
             Target::LatexStatus => Hover::LatexStatus,
             Target::LatexProblem(line) => Hover::LatexProblem(line),
             Target::LatexSource => Hover::None,
@@ -752,6 +758,11 @@ impl App {
                 .unwrap_or(0);
             return Target::Preview([Source, Split, Preview][at]);
         }
+        if self.preview.pdf.top_bar.contains(x, y)
+            && let Some(tool) = hit(&self.hits.pdf_tools, x, y)
+        {
+            return Target::PdfTool(tool);
+        }
         if l.terminal_return.contains(x, y) && self.editor.active().is_some_and(|doc| doc.terminal)
         {
             return Target::TerminalHeader(crate::app::terminal::HeaderHit::Panel);
@@ -998,13 +1009,30 @@ impl App {
         if command && self.preview.pdf.area.contains(x, y) && self.latex_pdf().is_some() {
             return Target::LatexSource;
         }
+        if self.preview.pdf.strip.w > 0.0
+            && self.preview.pdf.area.contains(x, y)
+            && (x - self.preview.pdf.strip.right()).abs() <= 4.0
+        {
+            return Target::PdfStripDivider;
+        }
         if self.preview.pdf.strip.contains(x, y) {
+            if let Some(chapters) = hit(&self.hits.pdf_strip_tabs, x, y) {
+                return Target::PdfStripTab(chapters);
+            }
+            if let Some((_, index, page, top)) = self
+                .hits
+                .pdf_outline_items
+                .iter()
+                .find(|(rect, ..)| rect.contains(x, y))
+            {
+                return Target::PdfOutlineItem(*index, *page, *top);
+            }
             let thumb = self
                 .hits
                 .pdf_thumbs
                 .iter()
-                .find(|(rect, _)| rect.contains(x, y));
-            return thumb.map_or(Target::Blocked, |&(_, to)| Target::PdfThumb(to));
+                .find(|(rect, ..)| rect.contains(x, y));
+            return thumb.map_or(Target::Blocked, |&(_, page, to)| Target::PdfThumb(page, to));
         }
         // 在预览上按下时选择文字并获得焦点，以便用键盘滚动和复制。可编辑的预览中停在链接上时
         // 记下是哪个链接，用来提示地址。
@@ -1134,8 +1162,14 @@ pub(super) enum Target {
     Scrollbar(Scrollbar, f32),
     /// 侧栏中由视图切换、项目名、分支、搜索和提交面板处理的区域，参数为悬停目标。
     Panel(Hover),
-    /// PDF 预览缩略图栏中的一页，参数为点击后正文滚动到的位置（逻辑像素）。
-    PdfThumb(f32),
+    /// A thumbnail item in the PDF strip: page index and scroll target in continuous mode (logical pixels).
+    PdfThumb(usize, f32),
+    /// Pages / Chapters tab in the PDF navigation strip header (`true` for Chapters).
+    PdfStripTab(bool),
+    /// An outline entry in the PDF navigation strip: entry index, target page, and vertical ratio within the page.
+    PdfOutlineItem(usize, usize, f32),
+    /// Resize divider on the right edge of the PDF navigation strip.
+    PdfStripDivider,
     /// 图片标签右下角的 GIF 播放与暂停按钮。
     GifToggle,
     /// PDF 预览右下角工具栏上的按钮。

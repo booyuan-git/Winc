@@ -787,6 +787,11 @@ enum Drag {
         start: f32,
         size: f32,
     },
+    /// Dragging the right edge of the PDF navigation strip: press X and strip width at press time (logical pixels).
+    PdfStripDivider {
+        start: f32,
+        size: f32,
+    },
     /// 拖动编辑区窗格之间的第 `index` 道分隔线。
     PaneDivider {
         index: usize,

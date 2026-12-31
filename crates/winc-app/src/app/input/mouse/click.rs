@@ -72,6 +72,7 @@ impl App {
                 | Target::TabNav(_)
                 | Target::NewTab
                 | Target::Preview(_)
+                | Target::PdfTool(_)
                 | Target::LatexStatus
                 | Target::Placeholder(_)
                 | Target::Start(_)
@@ -721,7 +722,19 @@ impl App {
                     self.start_image_resize(image, x);
                 }
             }
-            Target::PdfThumb(to) => self.scroll_pdf_to(to),
+            Target::PdfThumb(page, to) => {
+                if self.preview.pdf.paged {
+                    self.scroll_pdf_to_place(page, 0.0);
+                } else {
+                    self.scroll_pdf_to(to);
+                }
+            }
+            Target::PdfStripTab(chapters) => self.set_pdf_outline_tab(chapters),
+            Target::PdfOutlineItem(_, page, top) => self.scroll_pdf_to_place(page, top),
+            Target::PdfStripDivider => {
+                let size = self.pdf_strip_width(self.preview.pdf.area.w);
+                self.pointer.drag = Drag::PdfStripDivider { start: x, size };
+            }
             Target::GifToggle => self.toggle_gif(),
             Target::PdfTool(tool) => self.press_pdf_tool(tool),
             Target::LatexStatus => self.open_latex_problems(),
