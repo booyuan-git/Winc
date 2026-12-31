@@ -1,0 +1,141 @@
+name: Build Winc Installer (Windows x64)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-server:
+    name: Build WSL remote server (Linux x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      TARGET: x86_64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          targets: ${{ env.TARGET }}
+
+      - name: Ensure musl target installed
+        run: rustup target add "$TARGET"
+
+      - name: Install musl tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: winc-server-linux-x64
+
+      - name: Build winc-server (static musl)
+        run: |
+          cargo build --release --locked --target "$TARGET" -p winc-server
+          mkdir -p target/remote-server
+          cp "target/$TARGET/release/winc-server" target/remote-server/winc-server-Linux-x86_64
+
+      - name: Upload WSL server artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: wsl-server-linux-x64
+          path: target/remote-server/winc-server-Linux-x86_64
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-installer:
+    name: Package Windows x64 installer (NSIS + MSI + Portable)
+    needs: linux-server
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      TARGET: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          targets: ${{ env.TARGET }}
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: winc-installer-windows-x64
+
+      - name: Download WSL remote server
+        uses: actions/download-artifact@v8
+        with:
+          name: wsl-server-linux-x64
+          path: target/remote-server
+
+      - name: Generate unsigned build config
+        shell: pwsh
+        run: |
+          $version = (& node release/common/version.mjs).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "cannot read VERSION" }
+          $core = ($version -split '[-+]')[0]
+          $cfg = @{
+            version = $version
+            channel = "local"
+            productName = "winc"
+            identifier = "com.deeix.winc"
+            msiVersion = $core
+            certificateThumbprint = ""
+            updateChannels = ""
+            updatePublicKey = ""
+            telemetryEndpoint = ""
+          } | ConvertTo-Json
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP/build-config.json", $cfg, (New-Object Text.UTF8Encoding $false))
+
+      - name: Compile winc, winc-pty, and icons
+        run: |
+          cargo build --release --locked --target "$TARGET" -p winc -p winc-pty
+          cargo xtask icons "target/$TARGET/release/bundle/icons"
+
+      - name: Fetch ConPTY host
+        shell: pwsh
+        run: ./release/windows/conpty.ps1 -Destination "target/$env:TARGET/release" -Target $env:TARGET
+
+      - name: Install NSIS and WiX Toolset
+        shell: pwsh
+        run: |
+          choco install nsis --version=3.11 --allow-downgrade --yes --no-progress
+          choco install wixtoolset --version=3.14.1 --allow-downgrade --yes --no-progress
+
+      - name: Build NSIS and MSI installers
+        shell: pwsh
+        run: ./release/windows/package.ps1 -Phase installers -Target $env:TARGET
+
+      - name: Build portable zip
+        shell: pwsh
+        run: ./release/windows/package.ps1 -Phase portable -Target $env:TARGET
+
+      - name: Stage installer artifacts
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "winc-installer-x64"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $bundle = "target/$env:TARGET/release/bundle"
+          Copy-Item "$bundle/nsis/*-setup.exe" $out
+          Copy-Item "$bundle/msi/*.msi" $out
+          Copy-Item "$bundle/portable/*.zip" $out
+          Get-ChildItem $out | Format-Table Name, Length
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: winc-installer-windows-x64
+          path: ${{ runner.temp }}/winc-installer-x64
+          if-no-files-found: error
+          retention-days: 30
