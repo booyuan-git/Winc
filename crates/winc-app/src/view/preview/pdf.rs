@@ -10,7 +10,7 @@
 
 use cpui_render::{Font, Frame, Rect};
 
-use crate::app::preview::pdf::{GAP, PdfTool, TWO_PAGE_MIN_WIDTH, ZOOM_RANGE, spread_of};
+use crate::app::preview::pdf::{GAP, PdfTool, ZOOM_RANGE, spread_of};
 use crate::app::{App, Hover};
 use winc_theme::{Palette, RADIUS_POPUP};
 
@@ -89,7 +89,6 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let body = Rect::new(area.x + shown, area.y, area.w - shown, area.h);
     let fixed = if open { target_width } else { 0.0 };
     let (rects, ratio) = app.preview.pdf.lay_out(&pages, area.w - fixed);
-    let spread_active = two_page && (area.w - fixed) >= TWO_PAGE_MIN_WIDTH;
     let (scroll, scroll_x, height) = (
         app.preview.pdf.scroll,
         app.preview.pdf.scroll_x,
@@ -102,29 +101,17 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
         body.h / 2.0
     };
 
-    // Paged mode renders only the active row (single page or spread), vertically centered so no neighbor peeks.
-    let active_row = spread_of(&pages, app.preview.pdf.current, spread_active);
-    let row_h = match active_row.1 {
-        Some(b) => rects[active_row.0].h.max(rects[b].h),
-        None => rects[active_row.0].h,
-    };
-    let paged_top = body.y + ((body.h - row_h) / 2.0).max(GAP);
-
     // 要渲染的页和它离视口中线的距离（逻辑像素，页面跨过中线时为 0）：停下滚动时先渲染看得见的
     // 页，视口外预取的页随后。
     let middle = body.y + body.h / 2.0;
     let mut wanted = Vec::new();
-    let mut current = if paged { active_row.0 } else { 0 };
+    let mut current = if paged { app.preview.pdf.current } else { 0 };
     let mut current_seen = false;
     for (i, rect) in rects.iter().enumerate() {
-        let top = if paged {
-            if i != active_row.0 && active_row.1 != Some(i) {
-                continue;
-            }
-            paged_top
-        } else {
-            body.y + rect.y - scroll
-        };
+        if paged && rect.h == 0.0 {
+            continue;
+        }
+        let top = body.y + rect.y - scroll;
         if !paged && (top + rect.h < body.y - reach || top > body.bottom() + reach) {
             continue;
         }
@@ -173,6 +160,8 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     }
     wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let wanted: Vec<(usize, u32, u32)> = wanted.into_iter().map(|(_, page)| page).collect();
+    // 阅读位置与侧栏无关。隐藏侧栏或显示章节时切换模式也应停留在当前页。
+    app.preview.pdf.current = current;
     let thumbs = if shown > 0.0 {
         let strip = Rect::new(body.x - target_width, area.y, target_width, area.h);
         let visible = Rect::new(area.x, area.y, shown, area.h);
@@ -185,7 +174,6 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
             current,
             dark_pages,
             outline_tab,
-            spread_active,
         )
     } else {
         Vec::new()
@@ -198,7 +186,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
         body,
         (app.palette.dark && !is_pptx).then_some(dark_pages),
     );
-    if !paged {
+    if height > area.h {
         let owner = app.editor.active().map_or(0, |doc| doc.id.0);
         let bar = crate::view::ScrollArea::Pdf;
         crate::view::draw_scrollbar(app, frame, bar, owner, area, scroll, height);
@@ -217,7 +205,6 @@ fn draw_strip(
     current: usize,
     dark_pages: bool,
     outline_tab: bool,
-    spread_active: bool,
 ) -> Vec<(usize, u32, u32)> {
     let (sidebar_bg, border, hover_bg, accent, text_color, text_muted, thumb_bg) = {
         let p = &*app.palette;
@@ -303,7 +290,7 @@ fn draw_strip(
     }
 
     // Thumbnails tab: in two-page mode, highlight both pages of the active spread.
-    let active_pair = spread_of(pages, current, spread_active);
+    let active_pair = spread_of(rects, current);
     let is_active = |i: usize| i == active_pair.0 || active_pair.1 == Some(i);
 
     let mut y = THUMB_GAP;
@@ -317,10 +304,10 @@ fn draw_strip(
         .collect();
     let pdf = &mut app.preview.pdf;
     pdf.strip_height = y;
-    if pdf.current != current
+    if pdf.highlighted_thumb != Some(current)
         && let Some(&(top, h)) = items.get(current)
     {
-        pdf.current = current;
+        pdf.highlighted_thumb = Some(current);
         let below = top + h + THUMB_LABEL + THUMB_GAP - list_area.h;
         pdf.strip_scroll = pdf.strip_scroll.max(below).min(top - THUMB_GAP);
     }
