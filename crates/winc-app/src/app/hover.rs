@@ -261,6 +261,9 @@ impl Hover {
                 | Hover::Search(_)
                 | Hover::Panel(
                     PanelButton::OpenFolder
+                        | PanelButton::Locations | PanelButton::Project | PanelButton::Documents
+                        | PanelButton::Directory(_) | PanelButton::Forget(_) | PanelButton::AddLocation
+                        | PanelButton::Recursive | PanelButton::Filters | PanelButton::NextLocations
                         | PanelButton::Tool(_)
                         | PanelButton::Details
                         | PanelButton::Expand
@@ -269,7 +272,7 @@ impl Hover {
                         | PanelButton::Word
                         | PanelButton::Regex
                         | PanelButton::Ignored
-                        | PanelButton::OpenOnly
+
                         | PanelButton::Mask
                         | PanelButton::ReplaceAll
                 )

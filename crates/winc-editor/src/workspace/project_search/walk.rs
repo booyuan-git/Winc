@@ -106,6 +106,7 @@ pub(super) enum Source {
     Files(Vec<PathBuf>),
     /// 只搜索打开的文件和未命名的文档（整体搜索，见 [`ProjectSearch::start_in_open`]）。
     Open(Vec<PathBuf>, Vec<Untitled>),
+    Locations(Vec<PathBuf>, Vec<Untitled>, bool),
     /// 只搜索根目录和附加目录下的依赖目录，其中被忽略的文件也搜索。
     Dependencies,
 }
@@ -154,7 +155,61 @@ impl Walk {
         let (local, remote): (Vec<PathBuf>, Vec<PathBuf>) = dirs()
             .cloned()
             .partition(|dir| !winc_backend::is_remote(dir));
+        let mut scopes = Vec::new();
+        let mut recursive = true;
+        let mut overlap = Vec::new();
         let (scope, requests) = match &self.source {
+            Source::Locations(files, _, deep) => {
+                recursive = *deep;
+                let mut requests = self.tree_requests(&remote, self.query.include_ignored);
+                let mut roots = Vec::new();
+                for dir in dirs() {
+                    // 每个位置分别解释 ./ 前缀，不能以第一个项目的路径过滤其他目录。
+                    let Ok(filter) = Filter::new(dir, &self.query.include, &self.query.exclude)
+                    else {
+                        continue;
+                    };
+                    roots.push((dir, filter.clone()));
+                    if !winc_backend::is_remote(dir) {
+                        if recursive && local.iter().any(|p| dir != p && dir.starts_with(p)) {
+                            overlap.push(dir);
+                        }
+                        scopes.push(Scope::Tree {
+                            dirs: vec![dir.clone()],
+                            filter,
+                            ignored: self.query.include_ignored,
+                        });
+                    }
+                }
+                let mut here = Vec::new();
+                let mut there = Vec::new();
+                for path in files {
+                    let mut inside = false;
+                    let mut accepted = false;
+                    for (root, filter) in &roots {
+                        if path.starts_with(root) {
+                            inside = true;
+                            accepted |= filter.admits(path);
+                        }
+                    }
+                    if !(if inside {
+                        accepted
+                    } else {
+                        roots.first().is_some_and(|(_, filter)| filter.admits(path))
+                    }) {
+                        continue;
+                    }
+                    if winc_backend::is_remote(path) {
+                        if !inside {
+                            there.push(path.clone());
+                        }
+                    } else {
+                        here.push(path.clone());
+                    }
+                }
+                requests.extend(self.file_requests(there));
+                (Scope::Files(here), requests)
+            }
             Source::Tree(filter, ignored) => (
                 Scope::Tree {
                     dirs: local,
@@ -179,7 +234,7 @@ impl Walk {
                 (Scope::Files(here), self.file_requests(there))
             }
         };
-        if let Source::Open(_, untitled) = &self.source
+        if let Source::Open(_, untitled) | Source::Locations(_, untitled, _) = &self.source
             && self.search_untitled(untitled, sender).is_break()
         {
             let _ = sender.send(Message::Done);
@@ -191,7 +246,32 @@ impl Walk {
             for request in &requests {
                 threads.spawn(|| self.search_remote(request, sender));
             }
-            let paths = scope.paths(self.run.budget.stop_flag());
+            let stop = self.run.budget.stop_flag();
+            // 先列出打开的文件。仅缓存这些路径和重叠子树，普通大项目无需保存整棵目录树。
+            let mut seen = HashSet::new();
+            let mixed = matches!(self.source, Source::Locations(..));
+            let paths = scope
+                .paths(stop)
+                .map(|p| (p, true))
+                .chain(
+                    scopes
+                        .iter()
+                        .flat_map(|s| s.paths_with_depth(stop, recursive))
+                        .map(|p| (p, false)),
+                )
+                .filter_map(|(p, explicit)| {
+                    if mixed
+                        && (if explicit || overlap.iter().any(|root| p.starts_with(root)) {
+                            !seen.insert(p.clone())
+                        } else {
+                            seen.contains(&p)
+                        })
+                    {
+                        None
+                    } else {
+                        Some(p)
+                    }
+                });
             winc_search::search_parallel(paths, &self.matcher, &self.run.budget, {
                 |searcher, path| {
                     let found = match self.dirty_text(path) {

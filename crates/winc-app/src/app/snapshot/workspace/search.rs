@@ -380,3 +380,110 @@ fn folder_replace_writes_only_the_confirmed_root() {
     assert!(app.panels.global.engine.total() > 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn sidebar_location_union_and_filters() {
+    use winc_layout::PanelButton::*;
+    let dir = search_folder("Winc-Search");
+    let ext = search_folder("service-logs");
+    for (root, name) in [
+        (&dir, "gateway.log"),
+        (&dir, "src/worker.log"),
+        (&ext, "gateway.log"),
+        (&ext, "src/trace.log"),
+        (&ext, "extra.txt"),
+    ] {
+        std::fs::write(
+            root.join(name),
+            "2027-01-01 12:34:56 ERROR upstream timeout",
+        )
+        .unwrap();
+    }
+    let mut app = app_with(&dir, false);
+    app.open_path(&dir.join("gateway.log"));
+    app.open_global_search(false);
+    app.panels.global.query.set_text("ERROR");
+    app.panels.global.include.set_text("*.log");
+    app.run_global_search();
+    finish_search(&mut app);
+    assert_eq!(app.panels.global.engine.total(), 2);
+    let toggle = |app: &mut App, button| {
+        let (r, _) = app
+            .location_buttons(&app.panel_parts())
+            .into_iter()
+            .find(|(_, b)| *b == button)
+            .unwrap();
+        click(app, (r.x + r.w / 2., r.y + r.h / 2.));
+        finish_search(app);
+    };
+    toggle(&mut app, Locations);
+    assert!(app.panels.global.locations_open);
+    app.on_picked(Pick::SearchLocation, None);
+    assert_eq!(app.panels.global.engine.total(), 2);
+    app.on_picked(Pick::SearchLocation, Some(ext.clone()));
+    finish_search(&mut app);
+    assert_eq!(app.editor.root(), Some(dir.as_path()));
+    assert_eq!(app.panels.global.engine.total(), 4);
+    shoot_if_asked(&mut app, "sidebar-scopes");
+    app.on_picked(Pick::SearchLocation, Some(ext.join("src")));
+    finish_search(&mut app);
+    toggle(&mut app, Documents);
+    assert_eq!(app.panels.global.engine.total(), 4);
+    toggle(&mut app, Forget(0));
+    toggle(&mut app, Project);
+    assert_eq!(app.panels.global.engine.total(), 3);
+    toggle(&mut app, Documents);
+    assert_eq!(app.panels.global.engine.total(), 2);
+    toggle(&mut app, Recursive);
+    assert_eq!(app.panels.global.engine.total(), 1);
+    assert_eq!(
+        app.panels.global.engine.results[0].path,
+        ext.join("gateway.log")
+    );
+    app.dock_search_from_panel();
+    app.search_dialog.engine.wait();
+    app.poll_search_dialog(Instant::now());
+    assert_eq!(app.search_dialog.hits.len(), 1);
+    assert_eq!(
+        app.search_dialog.engine.results[0].path,
+        ext.join("gateway.log")
+    );
+    app.open_global_search(false);
+    app.panels.global.query.set_text("ERROR");
+    app.panels.global.exclude.set_text("*.log");
+    app.run_global_search();
+    finish_search(&mut app);
+    assert_eq!(app.panels.global.engine.total(), 0);
+    toggle(&mut app, Directory(0));
+    app.panels.global.exclude.set_text("");
+    app.run_global_search();
+    finish_search(&mut app);
+    assert_eq!(app.panels.global.engine.total(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(ext).unwrap();
+}
+
+#[test]
+fn sidebar_location_without_workspace() {
+    let ext = search_folder("outside-logs");
+    std::fs::write(ext.join("outside.log"), "match-external").unwrap();
+    let mut app = blank_app(false);
+    app.editor.open_untitled_with("draft", "match-draft");
+    app.open_global_search(false);
+    app.panels.global.query.set_text("match-");
+    app.run_global_search();
+    finish_search(&mut app);
+    assert_eq!(app.panels.global.engine.total(), 1);
+    app.on_picked(Pick::SearchLocation, Some(ext.clone()));
+    finish_search(&mut app);
+    assert_eq!(app.panels.global.engine.total(), 2);
+    app.press_panel_button(winc_layout::PanelButton::Documents);
+    finish_search(&mut app);
+    assert_eq!(app.panels.global.engine.total(), 1);
+    assert_eq!(
+        app.panels.global.engine.results[0].path,
+        ext.join("outside.log")
+    );
+    assert!(app.editor.workspace.is_none());
+    std::fs::remove_dir_all(ext).unwrap();
+}

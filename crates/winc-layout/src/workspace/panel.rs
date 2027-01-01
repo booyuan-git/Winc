@@ -42,6 +42,24 @@ impl PanelTool {
 pub enum PanelButton {
     /// 未打开目录时用于打开目录的按钮。
     OpenFolder,
+    /// 展开搜索位置。
+    Locations,
+    /// 当前工作区。
+    Project,
+    /// 打开的文档。
+    Documents,
+    /// 切换指定目录。
+    Directory(usize),
+    /// 从本次搜索中移除目录。
+    Forget(usize),
+    /// 选择搜索目录，不切换项目。
+    AddLocation,
+    /// 递归搜索子目录。
+    Recursive,
+    /// 折叠后的过滤摘要。
+    Filters,
+    /// 浏览下一组目录。
+    NextLocations,
     /// 顶部一行的工具按钮。
     Tool(PanelTool),
     /// 展开或收起替换输入。
@@ -56,8 +74,6 @@ pub enum PanelButton {
     Regex,
     /// 也搜索被忽略的文件。
     Ignored,
-    /// 只在打开的文件中搜索。
-    OpenOnly,
     /// 应用「包含」里的文件掩码或暂时不应用。
     Mask,
     /// 全部替换。
@@ -165,9 +181,7 @@ pub struct PanelParts {
     pub replace_all: Rect,
     /// 「排除」输入框内的「也搜索被忽略的文件」开关；收起或没有打开目录时宽度为 0。
     pub ignored_toggle: Rect,
-    /// 「包含」输入框内的「仅在打开的文件中搜索」开关；收起或没有打开目录时宽度为 0。
-    pub open_toggle: Rect,
-    /// 「包含」输入框内的「应用文件掩码」开关，在 `open_toggle` 左边；收起时尺寸为 0。
+    /// 「包含」输入框内的「应用文件掩码」开关。
     pub mask_toggle: Rect,
     /// 查找输入框最右端的「过滤」按钮：展开或收起「包含」「排除」。
     pub details: Rect,
@@ -179,6 +193,8 @@ pub struct PanelParts {
     pub details_band: Rect,
     /// 结果统计行；没有内容（还没输入）时高度为 0。
     pub summary: Rect,
+    /// 搜索位置和已生效的文件筛选。
+    pub locations: Rect,
     /// 结果列表区域。
     pub results: Rect,
 }
@@ -190,7 +206,7 @@ impl PanelParts {
     /// 展开），`details_shown` 为「包含」「排除」两行展开的比例；`summary` 表示结果统计行是否有
     /// 内容。展开途中各行只占比例对应的高度，下方的行随之移动；输入框尺寸不变，从上一行下方滑出。
     /// `heights` 是查找、替换输入框的高度，文字折成多行时大于 [`PANEL_FIELD`]。`folder` 为
-    /// `false`（没有打开目录）时「包含」「排除」里没有开关：只能搜打开的文件。
+    /// `false`（未选择项目或目录）时隐藏目录专用的开关。
     pub fn new(
         panel: Rect,
         replace_shown: f32,
@@ -233,25 +249,22 @@ impl PanelParts {
             Default::default()
         };
 
-        let (include, exclude, details_band, (open_toggle, ignored_toggle, mask_toggle)) =
-            if details_shown > 0.0 {
-                let (area, shift) = band(&mut y, details_shown, 2.0 * row);
-                let include = Rect::new(left, area.y + shift + PANEL_GAP, width, PANEL_FIELD);
-                let exclude = Rect::new(left, include.bottom() + PANEL_GAP, width, PANEL_FIELD);
-                let [mut mask, mut open] = search_buttons(include);
-                let [mut ignored] = search_buttons(exclude);
-                if !folder {
-                    // 未打开目录时只保留掩码开关，移到最右侧。
-                    mask = open;
-                    open.x = open.right();
-                    open.w = 0.0;
-                    ignored.x = ignored.right();
-                    ignored.w = 0.0;
-                }
-                (include, exclude, area, (open, ignored, mask))
-            } else {
-                Default::default()
-            };
+        let (include, exclude, details_band, (ignored_toggle, mask_toggle)) = if details_shown > 0.0
+        {
+            let (area, shift) = band(&mut y, details_shown, 2.0 * row);
+            let include = Rect::new(left, area.y + shift + PANEL_GAP, width, PANEL_FIELD);
+            let exclude = Rect::new(left, include.bottom() + PANEL_GAP, width, PANEL_FIELD);
+            let [mask] = search_buttons(include);
+
+            let [mut ignored] = search_buttons(exclude);
+            if !folder {
+                ignored.x = ignored.right();
+                ignored.w = 0.0;
+            }
+            (include, exclude, area, (ignored, mask))
+        } else {
+            Default::default()
+        };
 
         // 统计行高 24 像素（与文件树一行同高）；没有内容时不占地方，结果列表紧接在输入框下方。
         let summary = if summary {
@@ -268,6 +281,7 @@ impl PanelParts {
 
         PanelParts {
             header,
+            locations: Rect::default(),
             tools,
             expand,
             history,
@@ -276,7 +290,7 @@ impl PanelParts {
             word_toggle,
             regex_toggle,
             ignored_toggle,
-            open_toggle,
+
             mask_toggle,
             replace,
             replace_all,
@@ -301,7 +315,6 @@ impl PanelParts {
             (self.word_toggle, PanelButton::Word),
             (self.regex_toggle, PanelButton::Regex),
             (self.ignored_toggle, PanelButton::Ignored),
-            (self.open_toggle, PanelButton::OpenOnly),
             (self.mask_toggle, PanelButton::Mask),
             (self.details, PanelButton::Details),
         ]

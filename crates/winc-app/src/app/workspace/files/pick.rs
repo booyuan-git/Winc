@@ -33,6 +33,8 @@ pub enum Pick {
     WorktreeFolder,
     /// 选择要加为附加目录的目录。
     AddFolder,
+    /// 添加独立的搜索位置。
+    SearchLocation,
     /// 设置中选择窗口的背景图片。
     BackgroundImage,
     /// 连接远端主机对话框中密钥文件右端的按钮：选密钥文件，从 `~/.ssh` 开始。
@@ -119,6 +121,7 @@ impl Pick {
             | Pick::FolderOf(_)
             | Pick::WslFolder(_)
             | Pick::WorktreeFolder
+            | Pick::SearchLocation
             | Pick::AddFolder
             | Pick::Download(_)
             | Pick::PluginInputFolder { .. } => PickMode::OpenFolder,
@@ -149,6 +152,7 @@ impl Pick {
             Pick::KeyFile => t!("workspace-remote-dialog-key-choose"),
             Pick::RemoteServer(_) => t!("workspace-remote-import-choose"),
             Pick::OpenFolder | Pick::FolderOf(_) | Pick::WorktreeFolder => t!("cmd-open-folder"),
+            Pick::SearchLocation => t!("workspace-location-add"),
             Pick::AddFolder => t!("cmd-add-folder"),
             Pick::WslFolder(_) => t!("cmd-open-wsl-folder"),
             Pick::SaveAs(_) => t!("cmd-save-as"),
@@ -234,6 +238,10 @@ impl App {
                     .or_else(|| self.editor.root().map(Path::to_path_buf));
                 (name, dir)
             }
+            Pick::SearchLocation => (
+                String::new(),
+                self.search_folder_start().map(Path::to_owned),
+            ),
             Pick::FolderOf(dir) => (String::new(), Some(dir.clone())),
             Pick::KeyFile => (String::new(), crate::app::remote::key_dir()),
             Pick::RemoteServer(_) => (String::new(), None),
@@ -424,6 +432,7 @@ impl App {
             Pick::Open => self.open_picked_file(&path),
             Pick::OpenFolder | Pick::FolderOf(_) | Pick::WslFolder(_) => self.open_path(&path),
             Pick::WorktreeFolder => self.worktree_folder_picked(path),
+            Pick::SearchLocation => self.add_search_location(path, false),
             Pick::AddFolder => self.add_folder(&path),
             Pick::BackgroundImage => self.set_background_image(Some(path)),
             Pick::KeyFile => self.key_file_picked(&path),

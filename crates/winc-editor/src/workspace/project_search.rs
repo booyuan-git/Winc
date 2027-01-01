@@ -98,6 +98,7 @@ enum Mode {
     Dependencies,
     /// 打开的文件（路径）和未命名的文档。
     Open(Vec<PathBuf>, Vec<Untitled>),
+    Locations(Vec<PathBuf>, Vec<Untitled>, bool),
 }
 
 /// 搜索条件有误的原因，各带一句给用户看的说明（[`ProjectSearch::error`] 返回其中的说明）。
@@ -281,6 +282,31 @@ impl ProjectSearch {
         self.begin(root, query, dirty, Arc::new(wake), mode);
     }
 
+    /// 搜索指定目录的并集，并可附加已打开文档。与单目录搜索共用取消信号和结果上限。
+    pub fn start_locations(
+        &mut self,
+        dirs: &[PathBuf],
+        query: &Query,
+        dirty: Vec<(PathBuf, Rope)>,
+        open: (Vec<PathBuf>, Vec<Untitled>),
+        recursive: bool,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) {
+        let Some((root, extra)) = dirs.split_first() else {
+            self.clear();
+            return;
+        };
+        self.set_extra_folders(extra.to_vec());
+        self.mask_root = None;
+        self.begin(
+            root,
+            query,
+            dirty,
+            Arc::new(wake),
+            Mode::Locations(open.0, open.1, recursive),
+        );
+    }
+
     /// 和 [`Self::start`] 一样，但只在根目录和附加目录下的依赖目录（`node_modules`、`.venv`
     /// 等）里找，其中被 `.gitignore` 忽略的文件也搜索；「包含」「排除」不生效。
     pub fn start_in_dependencies(
@@ -353,6 +379,12 @@ impl ProjectSearch {
         let source = match mode {
             Mode::Dependencies => Source::Dependencies,
             Mode::Tree => Source::Tree(filter, query.include_ignored),
+            Mode::Locations(files, mut untitled, recursive) => {
+                if !query.include.trim().is_empty() {
+                    untitled.clear();
+                }
+                Source::Locations(files, untitled, recursive)
+            }
             Mode::Open(files, mut untitled) => {
                 let files = files
                     .into_iter()
@@ -372,11 +404,12 @@ impl ProjectSearch {
                 entry.insert(session);
             }
         };
-        if let Source::Open(files, _) = &source {
+        if let Source::Open(files, _) | Source::Locations(files, _, _) = &source {
             for file in files {
                 capture(file);
             }
-        } else {
+        }
+        if !matches!(source, Source::Open(..)) {
             capture(&self.root);
             for (_, extra) in self.labelled.iter() {
                 capture(extra);

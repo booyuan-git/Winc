@@ -33,7 +33,7 @@ impl App {
     /// 「搜索」标签的查询和选项；没有这个标签时为 `None`。
     pub(crate) fn search_session(&self) -> Option<AuxSearch> {
         let d = &self.search_dialog;
-        d.docked.then(|| AuxSearch {
+        (d.docked && d.locations.is_none()).then(|| AuxSearch {
             query: d.query.text().to_owned(),
             mask: d.mask.text().to_owned(),
             mask_root: d.engine.mask_root.clone(),
@@ -77,6 +77,7 @@ impl App {
             })
             .map(|doc| doc.id);
         let d = &mut self.search_dialog;
+        d.locations = None;
         d.display = Default::default();
         d.in_panel = false;
         d.pins.clear();

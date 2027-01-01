@@ -49,6 +49,15 @@ pub enum Scope {
 impl Scope {
     /// 依次给出要搜索的文件，目录边遍历边给出。`stop` 置位后，遍历目录和查找嵌套版本库都提前结束。
     pub fn paths<'a>(&'a self, stop: &'a AtomicBool) -> Box<dyn Iterator<Item = PathBuf> + 'a> {
+        self.paths_with_depth(stop, true)
+    }
+
+    /// 非递归模式仅遍历各根目录的直接子文件，不再探测嵌套仓库。
+    pub fn paths_with_depth<'a>(
+        &'a self,
+        stop: &'a AtomicBool,
+        recursive: bool,
+    ) -> Box<dyn Iterator<Item = PathBuf> + 'a> {
         let files = move |builder: ignore::WalkBuilder| {
             (builder
                 .build()
@@ -71,11 +80,14 @@ impl Scope {
                     } else {
                         walker(root)
                     };
+                    if !recursive {
+                        builder.max_depth(Some(1));
+                    }
                     builder.overrides(filter.pruning());
                     files(builder).filter(|path| filter.includes(path))
                 };
                 // 目录走完之后再找嵌套版本库，先给出的结果不必等待查找。
-                let nested = std::iter::once(*ignored).flat_map(move |ignored| {
+                let nested = std::iter::once(*ignored || !recursive).flat_map(move |ignored| {
                     let roots = match ignored {
                         true => Vec::new(),
                         false => nested_repositories(dir, stop),

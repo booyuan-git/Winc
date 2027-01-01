@@ -177,6 +177,7 @@ pub struct SearchDialog {
     pub(crate) mask_on: bool,
     /// 搜索范围：整个项目、目录、当前文件或打开的文件。
     pub(crate) scope: SearchScope,
+    pub(crate) locations: Option<super::global::Locations>,
     /// 范围是「目录」时搜索的目录。
     pub(crate) dir: Option<PathBuf>,
     /// 范围是「当前文件」时搜索的文档（未命名文档也支持）。
@@ -317,24 +318,20 @@ impl SearchDialog {
 }
 
 impl App {
-    /// 「在文件中查找」打开在哪里：设置中没写时按键位方案，`idea`、`eclipse` 为对话框（Eclipse 的
-    /// 「搜索」同样是对话框）。
+    /// 默认从侧栏搜索，保留用户显式指定的对话框偏好。
     pub(crate) fn search_style(&self) -> winc_config::SearchStyle {
-        use winc_config::SearchStyle;
-        use winc_keymap::Preset;
-        self.config.find_in_files.unwrap_or_else(|| {
-            let keymap = self.config.keymap.as_deref().and_then(Preset::from_key);
-            match keymap.unwrap_or_default() {
-                Preset::Idea | Preset::Eclipse => SearchStyle::Dialog,
-                Preset::VsCode => SearchStyle::Sidebar,
-            }
-        })
+        self.config
+            .find_in_files
+            .unwrap_or(winc_config::SearchStyle::Sidebar)
     }
 
     /// 打开对话框：焦点在编辑区、有合适的选区（没有选区时为光标所在的词）时用它作为查询，否则
     /// 沿用上次的查询（见 [`Self::files_search_seed`]）；查询全选，焦点放进输入框。没有打开目录时
     /// 改为在侧栏中只搜打开的文件（见 [`Self::show_global_search`]）。
     pub(in crate::app) fn open_search_dialog(&mut self) {
+        if self.search_dialog.locations.take().is_some() {
+            self.search_dialog.engine.clear();
+        }
         let seed = self.files_search_seed(winc_config::SearchStyle::Dialog);
         self.open_search_dialog_with(seed);
     }
@@ -369,7 +366,8 @@ impl App {
             .engine
             .scoped_mask(&include)
             .map(|(root, _)| root.to_owned());
-        let whole = open_only
+        let whole = g.locations.is_some()
+            || open_only
             || mask_root.is_some()
             || self.has_extra_folders()
             || exclude.contains(['/', '\\']);
@@ -382,7 +380,9 @@ impl App {
             })
             .flatten();
         let d = &mut self.search_dialog;
-        let scope = if open_only {
+        let changed_locations = d.locations != g.locations;
+        d.locations = g.locations.clone();
+        let scope = if open_only && d.locations.is_none() {
             SearchScope::Open
         } else if dir.is_some() {
             SearchScope::Directory
@@ -391,8 +391,11 @@ impl App {
         };
         let masked = dir.is_none() && !include.is_empty();
         let before = d.query_of();
-        let moved =
-            d.scope != scope || (dir.is_some() && d.dir != dir) || d.engine.mask_root != mask_root;
+        let moved = changed_locations
+            || d.locations.is_some()
+            || d.scope != scope
+            || (dir.is_some() && d.dir != dir)
+            || d.engine.mask_root != mask_root;
         (d.case_sensitive, d.whole_word, d.regex) = (case, word, regex);
         (d.scope, d.mask_on) = (scope, masked || !exclude.is_empty() || ignored);
         if d.mask_on {
@@ -428,6 +431,9 @@ impl App {
 
     /// 打开对话框并限定在指定目录 `dir` 中搜索（如文件树右键「在文件夹中查找」）。
     pub(in crate::app) fn open_search_dialog_in_dir(&mut self, dir: PathBuf) {
+        if self.search_dialog.locations.take().is_some() {
+            self.search_dialog.engine.clear();
+        }
         let seed = self.files_search_seed(winc_config::SearchStyle::Dialog);
         let d = &mut self.search_dialog;
         let scoped = d.engine.scoped_mask(d.mask.text()).is_some();
@@ -545,6 +551,7 @@ impl App {
         d.query.set_text(&query);
         d.query.inherit_history_clear(&self.bars.find.input);
         (d.case_sensitive, d.whole_word, d.regex) = (case, word, regex);
+        d.locations = None;
         d.scope = SearchScope::File;
         d.file_doc = Some(doc_id);
         if dir.is_some() {
@@ -636,7 +643,9 @@ impl App {
         self.search_dialog
             .engine
             .set_unsaved_large(&self.editor.documents);
-        if query.text.is_empty()
+        if let Some(locations) = self.search_dialog.locations.clone() {
+            self.run_locations(&locations, &query, true);
+        } else if query.text.is_empty()
             || open
                 .as_ref()
                 .is_some_and(|(files, untitled)| files.is_empty() && untitled.is_empty())
@@ -1271,7 +1280,7 @@ impl App {
                     3 => SearchScope::Open,
                     _ => d.scope,
                 };
-                if d.scope != scope {
+                if d.locations.take().is_some() || d.scope != scope {
                     d.scope = scope;
                     self.search_dialog_changed(true);
                 }

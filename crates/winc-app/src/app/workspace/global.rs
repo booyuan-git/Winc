@@ -22,7 +22,9 @@ use crate::app::input::context_menu::MenuCommand;
 use winc_layout::{PanelButton, PanelParts, PanelTool, RowAction, SidebarView};
 
 mod export;
+mod locations;
 mod motion;
+pub(crate) use locations::Locations;
 mod open;
 mod replace;
 mod tree;
@@ -99,6 +101,9 @@ pub struct GlobalSearch {
     pub include_ignored: bool,
     /// 是否只在打开的文件（包括未命名的文档）中搜索，见 `App::open_search_documents`。
     pub open_only: bool,
+    pub(crate) locations: Option<Locations>,
+    pub(crate) locations_open: bool,
+    pub(crate) location_page: usize,
     /// 「包含」里的文件掩码是否暂不应用：输入框里的文字保留，再打开即恢复。
     pub mask_off: bool,
     /// 查找、替换输入框的文字折成的行数。
@@ -197,6 +202,9 @@ impl Default for GlobalSearch {
             saved_options: None,
             include_ignored: false,
             open_only: false,
+            locations: None,
+            locations_open: false,
+            location_page: 0,
             mask_off: false,
             field_lines: (0, 0),
             field_motion: None,
@@ -494,15 +502,21 @@ impl App {
         let summary =
             (!g.query.text().is_empty() && !self.no_search_results()) || g.engine.error().is_some();
         let (replace, details) = (g.replace_share(), g.details_share());
-        PanelParts::new(
+        let mut parts = PanelParts::new(
             self.panel_rect(),
             replace,
             details,
             summary,
             g.field_heights(),
-            self.editor.workspace.is_some(),
+            self.has_search_roots(),
             self.hits.project_right,
-        )
+        );
+        let height = self.location_height();
+        parts.locations = Rect::new(parts.query.x, parts.summary.y, parts.query.w, height);
+        parts.summary.y += height;
+        parts.results.y += height;
+        parts.results.h = (parts.results.h - height).max(0.);
+        parts
     }
 
     /// 记下查找、替换输入框折成的行数；变化时框高从当前高度过渡到新高度。
@@ -702,6 +716,9 @@ impl App {
         g.mask_off = false;
         g.include_ignored = false;
         g.open_only = false;
+        g.locations = None;
+        g.locations_open = false;
+        g.location_page = 0;
         g.details_open = false;
         g.details_fx = Presence::default();
         g.fx_primed = false;
@@ -766,7 +783,9 @@ impl App {
             .global
             .engine
             .set_extra_folders(self.extra_folders());
-        if self.searches_open_only() {
+        if let Some(locations) = self.panels.global.locations.clone() {
+            self.run_locations(&locations, &query, false);
+        } else if self.searches_open_only() {
             let (files, untitled) = Self::open_search_documents(self.searchable_documents());
             self.panels
                 .global
@@ -903,7 +922,10 @@ impl App {
     pub(crate) fn panel_tool_enabled(&self, tool: PanelTool) -> bool {
         match tool {
             PanelTool::Refresh | PanelTool::Layout | PanelTool::More => true,
-            PanelTool::Dock => !self.panels.global.query.text().is_empty(),
+            PanelTool::Dock => {
+                !self.panels.global.query.text().is_empty()
+                    && (self.has_search_roots() || self.search_locations().documents)
+            }
             PanelTool::OpenDialog => self.editor.workspace.is_some(),
             PanelTool::Clear | PanelTool::OpenInEditor | PanelTool::CollapseAll => {
                 !self.panels.global.engine.results.is_empty()
@@ -935,11 +957,15 @@ impl App {
 
         match button {
             PanelButton::OpenFolder => self.pick_search_folder(),
-            // 没有打开目录时这些按钮不显示或置灰：只能搜打开的文件，也没有对话框的范围。
-            PanelButton::Ignored
-            | PanelButton::OpenOnly
-            | PanelButton::Tool(PanelTool::OpenDialog)
-                if self.editor.workspace.is_none() => {}
+            PanelButton::Locations => g.locations_open = !g.locations_open,
+            PanelButton::AddLocation => self.pick(crate::app::Pick::SearchLocation),
+            PanelButton::NextLocations => g.location_page += 1,
+            PanelButton::Directory(_)
+            | PanelButton::Forget(_)
+            | PanelButton::Documents
+            | PanelButton::Project
+            | PanelButton::Recursive => self.toggle_location(button),
+            PanelButton::Tool(PanelTool::OpenDialog) if self.editor.workspace.is_none() => {}
             PanelButton::Tool(PanelTool::More) => {
                 use crate::app::input::context_menu::{MenuButton, MenuTarget, menu_below};
                 if let Some((rect, _)) = self
@@ -1002,17 +1028,12 @@ impl App {
                 self.remember_session();
                 self.global_changed(true);
             }
-            PanelButton::OpenOnly => {
-                g.open_only = !g.open_only;
-                self.remember_session();
-                self.global_changed(true);
-            }
             PanelButton::Mask => {
                 g.mask_off = !g.mask_off;
                 self.remember_session();
                 self.global_changed(true);
             }
-            PanelButton::Details => {
+            PanelButton::Details | PanelButton::Filters => {
                 g.details_open = !g.details_open;
 
                 if g.details_open {

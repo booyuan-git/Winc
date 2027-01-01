@@ -13,6 +13,7 @@ use winc_layout::{
     SearchButton, SidebarView, row_actions,
 };
 
+mod locations;
 mod overflow;
 mod terminal_tips;
 mod tree;
@@ -204,6 +205,7 @@ pub(super) fn draw_panel(app: &mut App, frame: &mut Frame<'_>) -> Option<Rect> {
     app.panels.global.include = include;
     app.panels.global.exclude = exclude;
 
+    locations::draw(app, frame, &parts);
     draw_summary(app, frame, &parts);
     draw_results(app, frame, &parts);
 
@@ -322,7 +324,7 @@ fn draw_panel_inputs(
 
     // 输入框最右端是「过滤」：展开了包含、排除，或者包含、排除不为空时用强调色。
     let button = parts.details;
-    let folder = app.editor.workspace.is_some();
+    let folder = app.has_search_roots();
     let active = g.details_open
         || (folder && (g.include_ignored || g.open_only))
         || g.mask_applied()
@@ -401,8 +403,7 @@ fn draw_panel_inputs(
                     draw_field_box(app, frame, rect, focused, error);
                     let title_x = rect.x - 8.0 + PANEL_LEFT;
                     let end = ui_text_small(frame, app, title_x, rect, title, p.text_muted, rect);
-                    // 两个输入框的右端各让给一个开关：「仅在打开的文件中搜索」「也搜索被忽略的
-                    // 文件」。
+                    // 输入框右端预留应用掩码或搜索忽略文件的开关。
                     let right = if focus == Focus::GlobalExclude {
                         parts.ignored_toggle.x - 2.0
                     } else {
@@ -422,18 +423,13 @@ fn draw_panel_inputs(
                     p.text_muted
                 };
                 icons::wildcard(frame, center(button), color, panel);
-                // 没有打开目录时两个开关宽度为 0，不绘制（见 `PanelParts::new`）。
+                // 只查已打开文档时不显示忽略规则。
                 if folder {
                     let button = parts.ignored_toggle;
                     let on = g.include_ignored;
                     draw_button(frame, p, button, panel, hovered(PanelButton::Ignored), on);
                     let color = if on { p.accent } else { p.text_muted };
                     icons::ignored_files(frame, center(button), color, panel);
-                    let button = parts.open_toggle;
-                    let on = g.open_only;
-                    draw_button(frame, p, button, panel, hovered(PanelButton::OpenOnly), on);
-                    let color = if on { p.accent } else { p.text_muted };
-                    icons::open_files(frame, center(button), color, panel);
                 }
                 caret
             })
@@ -496,10 +492,23 @@ fn draw_summary(app: &App, frame: &mut Frame<'_>, parts: &PanelParts) {
 fn draw_results(app: &mut App, frame: &mut Frame<'_>, parts: &PanelParts) {
     let area = parts.results;
     app.hits.search_open_folder = None;
-    if app.editor.workspace.is_none() && app.panels.global.query.text().is_empty() {
+    if app.editor.workspace.is_none()
+        && !app.has_search_roots()
+        && app.panels.global.query.text().is_empty()
+    {
         let hovered = app.pointer.hover == Hover::Panel(PanelButton::OpenFolder);
         app.hits.search_open_folder =
             no_folder::draw_open_folder(app, frame, (area, sidebar_span(app)), hovered);
+        return;
+    }
+    if !app.has_search_roots() && !app.search_locations().documents {
+        draw_empty_state(
+            app,
+            frame,
+            (area, sidebar_span(app)),
+            t!("workspace-location-empty"),
+            None,
+        );
         return;
     }
     if app.no_search_results() && app.panels.global.engine.remote_failed() {
@@ -529,10 +538,10 @@ fn draw_results(app: &mut App, frame: &mut Frame<'_>, parts: &PanelParts) {
             (area, sidebar_span(app)),
             t!("workspace-search-no-results"),
             Some(match &app.panels.global {
-                _ if app.editor.workspace.is_none() => {
+                _ if app.editor.workspace.is_none() && !app.has_search_roots() => {
                     t!("workspace-search-no-results-hint-no-folder")
                 }
-                g if g.open_only => t!("workspace-search-no-results-hint-open"),
+                _ if app.searches_open_only() => t!("workspace-search-no-results-hint-open"),
                 g if g.include_ignored => t!("workspace-search-no-results-hint"),
                 _ => t!("workspace-search-no-results-hint-ignored"),
             }),
@@ -1404,6 +1413,14 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             };
             Some((rect, label))
         }
+        Hover::Panel(
+            b @ (PanelButton::Locations
+            | PanelButton::AddLocation
+            | PanelButton::Directory(_)
+            | PanelButton::Forget(_)
+            | PanelButton::Filters
+            | PanelButton::Project),
+        ) => locations::tip(app, b),
         Hover::Panel(PanelButton::Tool(tool)) => {
             let parts = app.panel_parts();
             let rect = parts.tools.iter().find(|(_, t)| *t == tool)?.0;
@@ -1441,10 +1458,6 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             };
             Some((app.panel_parts().mask_toggle, label.to_owned()))
         }
-        Hover::Panel(PanelButton::OpenOnly) => Some((
-            app.panel_parts().open_toggle,
-            t!("workspace-search-open-only").to_owned(),
-        )),
         Hover::Panel(PanelButton::Details) => {
             let label = if app.panels.global.details_open {
                 t!("workspace-search-hide-filters")

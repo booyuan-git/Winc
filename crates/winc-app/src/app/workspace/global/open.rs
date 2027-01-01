@@ -1,4 +1,4 @@
-//! 结果对应的文档：只在打开的文件中搜索时（「包含」右端的开关）收集打开的文档，并按结果的键找回
+//! 结果对应的文档：搜索范围包含打开的文件时收集打开的文档，并按结果的键找回
 //! 已打开的文档。未命名的文档在结果中以键（[`winc_editor::untitled_key`]）区分，打开、替换、取
 //! 一行文字都按文档处理，不访问磁盘。
 
@@ -10,9 +10,13 @@ use winc_editor::{Document, Untitled, untitled_id};
 use super::*;
 
 impl App {
-    /// 是否只在打开的文件中搜索：打开了「包含」右端的开关，或者没有打开目录。
+    /// 搜索范围是否不包含任何目录。
     pub(crate) fn searches_open_only(&self) -> bool {
-        self.panels.global.open_only || self.editor.workspace.is_none()
+        if self.panels.global.locations.is_some() {
+            !self.has_search_roots()
+        } else {
+            self.panels.global.open_only || self.editor.workspace.is_none()
+        }
     }
 
     /// 搜索和计算打开文件的摘要时，排除终端、差异、日志、输出以及未另存为文件的搜索结果页。

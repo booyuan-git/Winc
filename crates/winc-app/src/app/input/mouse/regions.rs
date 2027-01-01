@@ -87,6 +87,14 @@ impl App {
         let parts = self.panel_parts();
         let g = &self.panels.global;
 
+        if parts.locations.contains(x, y)
+            && let Some((_, button)) = self
+                .location_buttons(&parts)
+                .into_iter()
+                .find(|(r, _)| r.contains(x, y))
+        {
+            return Some(Hover::Panel(button));
+        }
         if let Some(button) = parts.button_at(x, y, g.replace_open) {
             return Some(Hover::Panel(button));
         }

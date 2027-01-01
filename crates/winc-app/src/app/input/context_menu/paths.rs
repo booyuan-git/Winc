@@ -194,6 +194,12 @@ impl App {
             self.open_search_dialog_in_dir(dir);
             return;
         }
+        if !self.has_extra_folders() && !self.panels.global.open_only {
+            self.add_search_location(dir, true);
+            self.open_global_search(false);
+            return;
+        }
+        self.panels.global.locations = None;
         let mask_root = if self.has_extra_folders() {
             let Some(root) = self
                 .editor
