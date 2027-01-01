@@ -41,10 +41,24 @@ impl App {
             include_ignored: d.include_ignored,
             mask_on: d.mask_on,
             in_dir: d.scope == SearchScope::Directory,
+            open_only: d.scope == SearchScope::Open
+                || d.scope == SearchScope::File
+                    && d.file_doc
+                        .and_then(|id| self.editor.document(id))
+                        .is_none_or(|doc| doc.path.is_none()),
+            file: d
+                .file_doc
+                .filter(|_| d.scope == SearchScope::File)
+                .and_then(|id| self.editor.document(id)?.path.clone()),
             dir: d.dir.clone(),
             case_sensitive: d.case_sensitive,
             whole_word: d.whole_word,
             regex: d.regex,
+            compact: d.display.compact,
+            nowrap: d.display.nowrap,
+            grouped: d.display.tree,
+            hide_preview: d.display.hide_preview,
+            share: d.display.share.map(|x| (x * 1000.).round() as u16),
         })
     }
 
@@ -63,6 +77,7 @@ impl App {
             })
             .map(|doc| doc.id);
         let d = &mut self.search_dialog;
+        d.display = Default::default();
         d.in_panel = false;
         d.pins.clear();
         d.sides.clear();
@@ -71,13 +86,29 @@ impl App {
             return;
         };
         if let Some(s) = &session.search {
+            d.display.compact = s.compact;
+            d.display.nowrap = s.nowrap;
+            d.display.tree = s.grouped;
+            d.display.hide_preview = s.hide_preview;
+            d.display.share = s.share.map(|x| f32::from(x) / 1000.);
             d.query.set_text(&s.query);
             d.mask.set_text(&s.mask);
             d.engine.mask_root.clone_from(&s.mask_root);
             d.exclude.set_text(&s.exclude);
             d.include_ignored = s.include_ignored;
             d.mask_on = s.mask_on;
-            d.scope = if s.in_dir {
+            d.file_doc = s.file.as_ref().and_then(|path| {
+                self.editor
+                    .documents
+                    .iter()
+                    .find(|doc| doc.path.as_ref() == Some(path))
+                    .map(|doc| doc.id)
+            });
+            d.scope = if s.file.is_some() {
+                SearchScope::File
+            } else if s.open_only {
+                SearchScope::Open
+            } else if s.in_dir {
                 SearchScope::Directory
             } else {
                 SearchScope::Project

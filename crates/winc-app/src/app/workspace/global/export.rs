@@ -168,6 +168,7 @@ impl App {
 
     /// 接收后台导出的结果。读取结束与窗口收到通知之间也可能发生新的复制或剪切。
     pub(in crate::app) fn poll_search_export(&mut self) {
+        self.request_redraw();
         let global = &mut self.panels.global;
         let copy = Arc::get_mut(&mut global.copying).and_then(OnceLock::take);
         let document = Arc::get_mut(&mut global.exporting).and_then(OnceLock::take);
@@ -266,6 +267,39 @@ pub(in crate::app::workspace) struct ExportFile {
     pinned: bool,
     /// 按结果列表的显示顺序。
     lines: Vec<ExportLine>,
+}
+
+/// 底栏与导出共用快照、解码和原文预算，按命中行顺序返回，缺失的行仍显示摘要。
+impl App {
+    pub(crate) fn load_result_lines(&mut self) {
+        let d = &self.search_dialog;
+        let Some(places) = &d.places else { return };
+        if d.pinned.is_some()
+            || d.open
+            || d.stale
+            || d.engine.is_running()
+            || d.due.is_some()
+            || d.display.compact
+            || d.display.source.is_some()
+            || d.hits.is_empty()
+        {
+            return;
+        }
+        let files = self.export_places(&places.items, None);
+        let slot = Arc::downgrade(self.search_dialog.display.source.insert(Arc::default()));
+        self.spawn_blocking_then(UserEvent::SearchExported, move || {
+            if let Some(files) = read_files(files, || slot.strong_count() == 0)
+                && let Some(slot) = slot.upgrade()
+            {
+                let lines = files
+                    .into_iter()
+                    .flat_map(|file| file.lines)
+                    .map(|line| line.full.then_some(line.text))
+                    .collect();
+                let _ = slot.set(lines);
+            }
+        });
+    }
 }
 
 /// 要导出的一行。

@@ -315,13 +315,8 @@ impl App {
                     (p.x as f32 / scale, -(p.y as f32) / scale)
                 }
             };
-            // 预览的代码上横向滚动（鼠标滚轮按住 `Shift`）滚动代码，其余滚动结果列表。
-            let on_code = (self.hits.search_preview).is_some_and(|p| p.area.contains(x, y));
-            let shifted = on_code && self.pointer.modifiers.shift_key() && !continuous && dx == 0.0;
-            let (dx, dy) = if shifted { (-dy, 0.0) } else { (dx, dy) };
-            if !(on_code && dx.abs() > dy.abs() && self.scroll_search_preview(dx)) {
-                self.scroll_search_dialog(dy);
-            }
+            let shifted = self.pointer.modifiers.shift_key() && !continuous && dx == 0.;
+            self.scroll_result_area((x, y), (dx, -dy), shifted);
             return;
         }
         let wheel = move |app: &mut App| {

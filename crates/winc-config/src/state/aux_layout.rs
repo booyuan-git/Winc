@@ -84,6 +84,10 @@ pub struct AuxSearch {
     pub mask_on: bool,
     /// 是否只在 `dir` 中搜索。
     pub in_dir: bool,
+    /// 仅搜索打开的文档。
+    pub open_only: bool,
+    /// 仅搜索此文档。
+    pub file: Option<PathBuf>,
     /// 只在其中搜索的目录。
     pub dir: Option<PathBuf>,
     /// 区分大小写。
@@ -92,6 +96,16 @@ pub struct AuxSearch {
     pub whole_word: bool,
     /// 正则表达式。
     pub regex: bool,
+    /// 结果的显示选项。旧现场按完整行、自动换行、平铺、显示预览恢复。
+    pub compact: bool,
+    /// 完整行不折行。
+    pub nowrap: bool,
+    /// 按文件分组。
+    pub grouped: bool,
+    /// 收起右侧预览。
+    pub hide_preview: bool,
+    /// 左栏占比，千分数。
+    pub share: Option<u16>,
 }
 
 /// 返回辅助栏 `aux` 在状态文件中的写法。
@@ -124,11 +138,21 @@ pub(super) fn aux_json(aux: &AuxSession) -> Json {
             ("ignored", Json::Bool(s.include_ignored)),
             ("maskOn", Json::Bool(s.mask_on)),
             ("inDir", Json::Bool(s.in_dir)),
+            ("openOnly", Json::Bool(s.open_only)),
             ("case", Json::Bool(s.case_sensitive)),
             ("word", Json::Bool(s.whole_word)),
             ("regex", Json::Bool(s.regex)),
+            ("compact", Json::Bool(s.compact)),
+            ("nowrap", Json::Bool(s.nowrap)),
+            ("grouped", Json::Bool(s.grouped)),
+            ("hidePreview", Json::Bool(s.hide_preview)),
         ];
+        search.extend(
+            s.share
+                .map(|share| ("share", Json::Number(f64::from(share)))),
+        );
         search.extend(s.mask_root.as_ref().map(|root| ("maskRoot", path(root))));
+        search.extend(s.file.as_ref().map(|file| ("file", path(file))));
         search.extend(s.dir.as_ref().map(|dir| ("dir", path(dir))));
         fields.push(("search", Json::object(search)));
     }
@@ -172,10 +196,21 @@ pub(super) fn read_aux(s: &BTreeMap<String, Json>) -> Option<AuxSession> {
             include_ignored: flag(s, "ignored"),
             mask_on: flag(s, "maskOn"),
             in_dir: flag(s, "inDir"),
+            open_only: flag(s, "openOnly"),
+            file: s.get("file").and_then(Json::as_str).map(PathBuf::from),
             dir: s.get("dir").and_then(Json::as_str).map(PathBuf::from),
             case_sensitive: flag(s, "case"),
             whole_word: flag(s, "word"),
             regex: flag(s, "regex"),
+            compact: flag(s, "compact"),
+            nowrap: flag(s, "nowrap"),
+            grouped: flag(s, "grouped"),
+            hide_preview: flag(s, "hidePreview"),
+            share: s
+                .get("share")
+                .and_then(Json::as_number)
+                .filter(|n| (1.0..=999.0).contains(n))
+                .map(|n| n as u16),
         }
     });
     let bookmarks = a.get("bookmarks").and_then(Json::as_str);

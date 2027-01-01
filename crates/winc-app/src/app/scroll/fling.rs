@@ -112,7 +112,7 @@ impl App {
             )),
             ScrollTarget::Search => {
                 let search = &self.search_dialog;
-                let x = search.preview.x.unwrap_or(0.0);
+                let x = search.preview.x.unwrap_or(0.0) + search.display.x;
                 Some((f64::from(search.scroll), f64::from(x)))
             }
             ScrollTarget::Page(id) => {

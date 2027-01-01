@@ -44,7 +44,7 @@ impl App {
         }
         let list = self.shown_list().list;
         let d = &self.search_dialog;
-        Some((list, d.scroll, d.hits.len() as f32 * PICKER_ROW))
+        Some((list, d.scroll, d.row_count() as f32 * PICKER_ROW))
     }
 
     /// 正在显示的结果列表：对话框打开时是对话框中的，否则是辅助栏中的。
@@ -317,11 +317,29 @@ impl App {
         } else {
             Rect::new(case.x, summary.y, 0.0, 0.0)
         };
-        let query = Rect::new(x, summary.y, (stop.x - 12.0 - x).max(0.0), summary.h);
+        let mut edge = stop.x;
+        let mut display = [Rect::new(0., 0., 0., 0.); 5];
+        if d.pinned.is_none() {
+            for i in [3, 2, 1, 0, 4] {
+                if (i == 2 && d.scope == SearchScope::File)
+                    || (i == 4 && !d.grouped())
+                    || edge - x < side + BUTTON_GAP + 54.
+                {
+                    continue;
+                }
+                display[i] = square(edge - BUTTON_GAP);
+                edge = display[i].x;
+            }
+        }
+        let query = Rect::new(x, summary.y, (edge - 12.0 - x).max(0.0), summary.h);
         let width = if d.pinned == Some(PlacesKind::Calls) {
             call_width(body.w, body.w * d.call_share.unwrap_or(0.4))
-        } else {
+        } else if d.pinned.is_some() {
             body.w * 0.55
+        } else if d.display.hide_preview || body.w <= 2. * PANE_MIN {
+            body.w
+        } else {
+            call_width(body.w, body.w * d.display.share.unwrap_or(0.55))
         };
         let split = (body.x + width).round();
         // 列表放整数行，第一行与预览的第一行齐平。
@@ -344,6 +362,7 @@ impl App {
             summary,
             query,
             stop,
+            display,
             options: [case, word, regex],
             actions_divider,
             copy_all,
@@ -388,6 +407,13 @@ impl App {
         {
             return Some(DialogPart::Option(i));
         }
+        if let Some(i) = dock
+            .display
+            .iter()
+            .position(|r| r.w > 0. && r.contains(x, y))
+        {
+            return Some(DialogPart::Display(i));
+        }
         if dock.summary.contains(x, y) {
             return Some(if searching {
                 DialogPart::Query
@@ -395,11 +421,32 @@ impl App {
                 DialogPart::Body
             });
         }
-        if self.search_dialog.pinned == Some(PlacesKind::Calls)
+        if matches!(self.search_dialog.pinned, None | Some(PlacesKind::Calls))
+            && dock.preview.w > 0.
             && card.w > 2.0 * PANE_MIN
             && (x - dock.preview.x).abs() <= GRIP
         {
             return Some(DialogPart::CallDivider);
+        }
+        let d = &self.search_dialog;
+        if d.display_active() && dock.list.list.contains(x, y) {
+            use display::DisplayRow::*;
+            let row = dock
+                .list
+                .row_at(y, d.scroll)
+                .and_then(|i| d.display.rows.get(i));
+            return Some(match row {
+                Some(Header(i, _)) => DialogPart::Group(*i),
+                Some(Summary(i)) => DialogPart::Row(*i),
+                Some(Line { hits, .. }) => DialogPart::Row(
+                    d.display
+                        .clicks
+                        .iter()
+                        .find(|(rect, i)| rect.contains(x, y) && hits.contains(i))
+                        .map_or(hits.start, |(_, i)| *i),
+                ),
+                None => DialogPart::Body,
+            });
         }
         let row = (dock.list.list.contains(x, y))
             .then(|| dock.list.row_at(y, self.search_dialog.scroll))
@@ -416,7 +463,11 @@ impl App {
         let area = dock.summary;
         let width = call_width(area.w, x - area.x);
         if area.w > 2.0 * PANE_MIN && (area.x + width).round() != dock.preview.x {
-            self.search_dialog.call_share = Some(width / area.w);
+            if self.search_dialog.pinned.is_none() {
+                self.search_dialog.display.share = Some(width / area.w)
+            } else {
+                self.search_dialog.call_share = Some(width / area.w);
+            }
             self.pointer.last_click = None;
             self.request_redraw();
         }
@@ -440,9 +491,46 @@ impl App {
                 self.change_calls_direction(incoming);
                 return;
             }
+            DialogPart::Display(i) => {
+                let d = &mut self.search_dialog;
+                let r = &mut d.display;
+                match i {
+                    0 => r.compact = !r.compact,
+                    1 if !r.compact => r.nowrap = !r.nowrap,
+                    2 => r.tree = !r.tree,
+                    3 => r.hide_preview = !r.hide_preview,
+                    4 => {
+                        if r.collapsed.is_empty() {
+                            if let Some(p) = &d.places {
+                                r.collapsed.extend(p.items.iter().map(|p| p.path.clone()));
+                            }
+                        } else {
+                            r.collapsed.clear();
+                        }
+                    }
+                    _ => return,
+                }
+                r.key = None;
+                r.reveal_pending = true;
+                self.set_focus(Focus::SearchDock);
+            }
+            DialogPart::Group(i) => {
+                let d = &mut self.search_dialog;
+                if let Some(p) = d.places.as_ref().and_then(|p| p.items.get(i)) {
+                    if !d.display.collapsed.remove(&p.path) {
+                        d.display.collapsed.insert(p.path.clone());
+                    }
+                    d.display.key = None;
+                }
+                self.set_focus(Focus::SearchDock);
+            }
             DialogPart::CallDivider => {
                 if self.click_count(x, y) == 2 {
-                    self.search_dialog.call_share = None;
+                    if self.search_dialog.pinned.is_none() {
+                        self.search_dialog.display.share = None
+                    } else {
+                        self.search_dialog.call_share = None;
+                    }
                 } else if let Some(dock) = self.docked_parts() {
                     self.pointer.drag = Drag::CallDivider {
                         grab: x - dock.preview.x,

@@ -772,3 +772,8 @@ workspace-picker-snippets = { $count ->
 }
 workspace-picker-snippets-placeholder = Search snippets
 workspace-picker-no-matching-snippets = No matching snippets
+workspace-search-full-line = Show full lines
+workspace-search-wrap-results = Wrap results
+workspace-search-preview-toggle = Quick preview
+workspace-search-line-count = · { $count } lines
+workspace-search-snippet = Snippet

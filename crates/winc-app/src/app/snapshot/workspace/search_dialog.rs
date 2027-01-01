@@ -457,3 +457,82 @@ fn clicking_outside_floating_search_dialog_closes_it_but_keeps_docked_panel() {
 
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn dock_wraps_unsaved_lines_without_changing_match_indices() {
+    use crate::app::workspace::search_dialog::{DialogPart, display::DisplayRow};
+    let mut app = blank_app(false);
+    paint(&mut app);
+    let s = format!("  12:00\t{}ERROR 中间 ERROR end", "日志".repeat(150));
+    app.editor.open_untitled_with("gateway.log", &s);
+    app.open_search(false);
+    app.bars.search.query = "ERROR".into();
+    app.dock_find_in_current_file();
+    app.search_dialog.engine.wait();
+    app.poll_search_dialog(Instant::now());
+    paint(&mut app);
+    let r = &app.search_dialog.display;
+    assert_eq!(r.lines, 1);
+    assert!(r.rows.len() > 1);
+    let mut actual = String::new();
+    for row in &r.rows {
+        let DisplayRow::Line { hits, bytes, .. } = row else {
+            panic!()
+        };
+        assert_eq!(hits, &(0..2));
+        actual.push_str(&r.originals().unwrap()[0].as_ref().unwrap()[bytes.clone()]);
+    }
+    assert_eq!(actual, s);
+    app.search_dialog_select(1);
+    assert!(app.search_dialog.scroll > 0.);
+    app.press_docked_search(DialogPart::Display(1), 0., 0.);
+    paint(&mut app);
+    assert_eq!(app.search_dialog.row_count(), 1);
+    assert!(app.search_dialog.display.max_x > 0.);
+    let list = app.docked_parts().unwrap().list.list;
+    app.pointer.mouse = (list.x + 45., list.y + 10.);
+    app.on_wheel_event(
+        winit::event::MouseScrollDelta::LineDelta(-1., 0.),
+        winit::event::TouchPhase::Moved,
+    );
+    assert!(app.search_dialog.display.x > 0.);
+    app.press_docked_search(DialogPart::Display(0), 0., 0.);
+    paint(&mut app);
+    assert_eq!(app.search_dialog.row_count(), 2);
+    assert_eq!(app.search_dialog.selected, 1);
+}
+
+#[test]
+fn sidebar_to_dock_keeps_scope_and_groups_by_path() {
+    use crate::app::workspace::search_dialog::{DialogPart, SearchScope};
+    let dir = search_folder("dock-folding");
+    std::fs::create_dir(dir.join("src/archive")).unwrap();
+    for name in ["src/archive/a.log", "src/a.log", "a.log"] {
+        std::fs::write(dir.join(name), format!("{name} needle needle")).unwrap();
+    }
+    let mut app = app_with(&dir, false);
+    paint(&mut app);
+    app.panels.global.query.set_text("needle");
+    app.panels.global.include.set_text("./src");
+    app.panels.global.selected = Some((dir.join("src/a.log"), Some(1)));
+    app.dock_search_from_panel();
+    app.search_dialog.engine.wait();
+    app.poll_search_dialog(Instant::now());
+    paint(&mut app);
+    assert_eq!(app.search_dialog.scope, SearchScope::Directory);
+    assert_eq!(app.search_dialog.hits.len(), 4);
+    let index = app.search_dialog.selected;
+    assert_eq!(index % 2, 1);
+    assert_eq!(
+        app.search_dialog.places.as_ref().unwrap().items[index].path,
+        dir.join("src/a.log")
+    );
+    for i in [2, 4] {
+        app.press_docked_search(DialogPart::Display(i), 0., 0.);
+        paint(&mut app);
+    }
+    assert_eq!(app.search_dialog.row_count(), 2);
+    app.copy_all_docked_results();
+    assert_eq!(app.clipboard.copied.as_ref().unwrap().lines().count(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}

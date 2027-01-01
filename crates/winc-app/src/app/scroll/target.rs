@@ -341,13 +341,7 @@ impl App {
                     self.step_places(dy);
                 }
             }
-            ScrollTarget::Search => {
-                // 预览的代码上横向滚动时滚动代码，其余滚动结果列表。
-                let on_code = (self.hits.search_preview).is_some_and(|p| p.area.contains(x, y));
-                if !(on_code && sx.abs() > sy.abs() && self.scroll_search_preview(sx)) {
-                    self.scroll_search_dialog(-sy);
-                }
-            }
+            ScrollTarget::Search => self.scroll_result_area(origin, (dx, dy), shift),
             ScrollTarget::Tabs => self.scroll_pane_by(target, along),
             ScrollTarget::CommitMessage => {
                 // 上限在绘制时按文字的行数收紧。

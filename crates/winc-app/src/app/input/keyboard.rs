@@ -858,6 +858,15 @@ impl App {
     fn on_key_search_dock(&mut self, key: &Key) {
         match key {
             Key::Named(NamedKey::Escape) => self.set_focus(Focus::Editor),
+            Key::Named(k @ (NamedKey::ArrowLeft | NamedKey::ArrowRight))
+                if self.search_dialog.pinned.is_none() =>
+            {
+                if let Some(dock) = self.docked_parts().filter(|d| d.preview.w > 0.) {
+                    self.drag_call_divider(
+                        dock.preview.x + if *k == NamedKey::ArrowLeft { -16. } else { 16. },
+                    );
+                }
+            }
             Key::Named(NamedKey::ArrowLeft) => self.toggle_call(Some(false)),
             Key::Named(NamedKey::ArrowRight) => self.toggle_call(Some(true)),
             key => self.search_list_key(key),

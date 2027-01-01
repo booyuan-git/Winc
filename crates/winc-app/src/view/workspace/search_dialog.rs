@@ -1,5 +1,6 @@
 //! 绘制在文件中查找的对话框（标题行、查询、各处匹配和选中处的上下文）和底部面板的「搜索」标签。
 
+mod results;
 use winc_i18n::t;
 use winc_syntax::Token;
 
@@ -35,7 +36,7 @@ fn dialog_parts(app: &App, frame: &mut Frame<'_>) -> DialogParts {
 /// 绘制搜索结果列表的竖向滚动条。
 fn draw_results_scrollbar(app: &mut App, frame: &mut Frame<'_>, list: Rect) {
     let scroll = app.search_dialog.scroll;
-    let content = app.search_dialog.hits.len() as f32 * PICKER_ROW;
+    let content = app.search_dialog.row_count() as f32 * PICKER_ROW;
     draw_scrollbar(
         app,
         frame,
@@ -336,6 +337,20 @@ pub(in crate::view) fn tooltip(app: &App, frame: &mut Frame<'_>) -> Option<(Rect
     use winc_keymap::{KeyCode, Mods, Os, Stroke};
     use winc_layout::{SearchButton, TIP_KEY};
     let part = match app.pointer.hover {
+        Hover::SearchDock(DialogPart::Display(i)) => {
+            let name = match i {
+                0 => t!("workspace-search-full-line"),
+                1 => t!("workspace-search-wrap-results"),
+                2 if app.search_dialog.grouped() => t!("workspace-tip-show-as-list"),
+                2 => t!("workspace-tip-show-as-tree"),
+                3 => t!("workspace-search-preview-toggle"),
+                _ if app.search_dialog.display.collapsed.is_empty() => {
+                    t!("workspace-search-tool-collapse-all")
+                }
+                _ => t!("workspace-search-tool-expand-all"),
+            };
+            return Some((app.docked_parts()?.display[i], name.to_owned()));
+        }
         Hover::SearchDock(DialogPart::Option(i)) => {
             let button = [SearchButton::Case, SearchButton::Word, SearchButton::Regex][i];
             return Some((app.docked_parts()?.options[i], button.label()));
@@ -419,7 +434,12 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
     let Some(dock) = app.docked_parts() else {
         return;
     };
-    app.load_search_preview();
+    app.load_result_lines();
+    app.prepare_result_rows(dock.list.list);
+    if dock.preview.w > 0. {
+        app.load_search_preview();
+    }
+    let mut clicks = Vec::new();
     let card = app.results_card();
     let row = dock.summary;
     match app.search_dialog.places.as_ref() {
@@ -449,7 +469,16 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
             };
             let view = PlacesView::of(places, &d.hits, d.selected, hover, d.scroll);
             let list = dock.list.list;
-            frame.within(list, |frame| draw_rows(app, frame, &dock.list, &view, None));
+            frame.within(list, |frame| {
+                if d.display_active() {
+                    results::draw(app, frame, &dock, &mut clicks)
+                } else {
+                    draw_rows(app, frame, &dock.list, &view, None)
+                }
+            });
+            if dock.preview.w <= 1. {
+                return None;
+            }
             let active = app.pointer.hover == Hover::SearchDock(DialogPart::CallDivider);
             let (width, color) = if active {
                 (2.0, p.accent)
@@ -487,6 +516,7 @@ pub(in crate::view) fn draw_dock(app: &mut App, frame: &mut Frame<'_>) {
             })
         })
     };
+    app.search_dialog.display.clicks = clicks;
     // 对话框打开时结果列在对话框中，滚动条也画在那里。
     if !app.search_dialog.open {
         draw_results_scrollbar(app, frame, dock.list.list);
@@ -507,6 +537,20 @@ fn draw_dock_query(app: &mut App, frame: &mut Frame<'_>, dock: &DockParts) {
     );
     icons::magnifier(frame, glass, app.palette.text_dim, card);
     let (summary, color) = summary(app);
+    let d = &app.search_dialog;
+    let summary = if d.scope == crate::app::workspace::search_dialog::SearchScope::Directory
+        && let Some(dir) = &d.dir
+    {
+        let path = app
+            .editor
+            .root()
+            .and_then(|root| dir.strip_prefix(root).ok())
+            .filter(|s| !s.as_os_str().is_empty())
+            .unwrap_or(dir);
+        format!("{} · {summary}", path.display())
+    } else {
+        summary
+    };
     let summary_room = (dock.query.w - 48.0).max(0.0);
     let summary = ellipsize(frame, &summary, app.fonts.ui_small, summary_room);
     let summary_w = frame.measure(Font::ui(app.fonts.ui_small), &summary);
@@ -526,6 +570,7 @@ fn draw_dock_query(app: &mut App, frame: &mut Frame<'_>, dock: &DockParts) {
         ui_text_small(frame, app, x, row, &summary, color, card);
     }
     let on = [d.case_sensitive, d.whole_word, d.regex];
+    results::tools(app, frame, dock, card);
     let hovered = |i| app.pointer.hover == Hover::SearchDock(DialogPart::Option(i));
     let toggles = [0, 1, 2].map(|i| (dock.options[i], on[i], hovered(i)));
     draw_search_options(app, frame, toggles, card);
@@ -776,7 +821,11 @@ fn summary(app: &App) -> (String, Color) {
         return (text, p.text_dim);
     }
     let (files, total) = (engine.results.len(), engine.total());
-    let text = crate::app::GlobalSearch::summary(engine, files, total, searching);
+    let mut text = crate::app::GlobalSearch::summary(engine, files, total, searching);
+    if d.display_active() && !searching && d.display.lines != total {
+        text.push(' ');
+        text.push_str(&t!("workspace-search-line-count", count = d.display.lines));
+    }
     (text, p.text_muted)
 }
 

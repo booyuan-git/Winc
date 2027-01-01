@@ -6,6 +6,7 @@
 //! 选中处的上下文，与对话框共用查询、结果和选中项；面板标题栏上的「在对话框中打开」回到对话框。
 //! 位置浮窗（书签、用法、定义）中按 `⌘↩` 把条目放进面板，每种条目一个标签，与「搜索」标签并列。
 
+pub(crate) mod display;
 mod dock;
 pub(crate) mod preview;
 pub(crate) mod rows;
@@ -92,6 +93,8 @@ pub enum DialogPart {
     CallDirection(bool),
     /// 调用树与代码预览之间的分隔线。
     CallDivider,
+    Display(usize),
+    Group(usize),
     /// 结果列表中的一行。
     Row(usize),
     /// 其余部分（预览区）。
@@ -215,6 +218,7 @@ pub struct SearchDialog {
     pub(crate) pinned: Option<PlacesKind>,
     /// 当前窗口内手动调整过的调用树宽度比例，切换方向和标签时保留。
     call_share: Option<f32>,
+    pub(crate) display: display::DisplayRows,
     /// 列出的是书签时，排在最前的文档和列出时书签的摘要：书签增删或文档修改后重新列出（见
     /// [`App::refresh_pinned_bookmarks`]）。
     pinned_bookmarks: Option<PinnedBookmarks>,
@@ -282,6 +286,7 @@ pub(crate) struct DockParts {
     pub query: Rect,
     /// 搜索选项左边的「停止搜索」，没有搜索在进行时宽度为 0。
     pub stop: Rect,
+    pub display: [Rect; 5],
     pub options: [Rect; 3],
     pub actions_divider: Rect,
     pub copy_all: Rect,
@@ -337,6 +342,14 @@ impl App {
     /// 从侧栏的搜索面板打开对话框，带上面板的查询、范围、过滤条件和搜索选项；面板没有查询时与
     /// [`Self::open_search_dialog`] 相同。
     pub(in crate::app) fn open_search_dialog_from_panel(&mut self) {
+        self.transfer_panel_search(false);
+    }
+
+    pub(in crate::app) fn dock_search_from_panel(&mut self) {
+        self.transfer_panel_search(true);
+    }
+
+    fn transfer_panel_search(&mut self, dock: bool) {
         let g = &self.panels.global;
         let query = g.query.text().to_owned();
         let include = match g.mask_applied() {
@@ -348,7 +361,7 @@ impl App {
         let (case, word, regex) =
             g.saved_options
                 .unwrap_or((g.case_sensitive, g.whole_word, g.regex));
-        let open_only = g.open_only;
+        let open_only = g.open_only || self.editor.workspace.is_none();
         // 只搜索打开的文件时，目录仍是文件掩码，不能改为遍历整个目录。「排除」里有路径时同样如此：
         // 路径相对于工作区的根目录，而不是所选的目录。
         // 多根目录的完整掩码由搜索引擎解析，保留其根目录和排除规则的相对基准。
@@ -400,7 +413,14 @@ impl App {
         } else if query.is_empty() {
             return self.open_search_dialog();
         }
-        self.open_search_dialog_core((!query.is_empty()).then_some(query), keep_dir);
+        if dock {
+            d.query.set_text(&query);
+            self.run_search_dialog();
+            self.search_dialog.display.restore = self.panels.global.selected.clone();
+            self.dock_search_results();
+        } else {
+            self.open_search_dialog_core((!query.is_empty()).then_some(query), keep_dir);
+        }
         self.search_dialog
             .query
             .inherit_history_clear(&self.panels.global.query);
@@ -576,6 +596,7 @@ impl App {
     /// 按对话框中的查询从头搜索所选范围；查询为空时清空结果。
     fn run_search_dialog(&mut self) {
         self.list_results();
+        self.search_dialog.display.restore = None;
         self.search_dialog.rows.reset();
         self.search_dialog.outdated = false;
         self.search_dialog.due = None;
@@ -705,6 +726,7 @@ impl App {
         };
         // 调用层级只画符号名和位置，无需为各行读取源文件做语法高亮。
         if self.search_dialog.pinned != Some(PlacesKind::Calls)
+            && !self.search_dialog.display_active()
             && let Some(list) = list
         {
             self.advance_row_states(list.h);
@@ -770,6 +792,7 @@ impl App {
         let kept = picked.and_then(|(path, line, col)| {
             (items.iter()).position(|p| p.line == line && p.col == col && p.path == path)
         });
+        d.display.invalidate(reset);
         d.hits = (0..items.len()).collect();
         d.places = Some(Places::search(d.query.text().to_owned(), items));
         if reset {
@@ -853,7 +876,13 @@ impl App {
             d.preview.x = None;
         }
         d.selected = index;
-        let top = index as f32 * PICKER_ROW;
+        let top = if d.display_active() {
+            d.display
+                .reveal(index, &d.places.as_ref().unwrap().items[index])
+        } else {
+            index
+        } as f32
+            * PICKER_ROW;
         if top < d.scroll {
             d.scroll = top;
         } else if top + PICKER_ROW > d.scroll + list.list.h {
@@ -874,7 +903,7 @@ impl App {
     pub(in crate::app) fn scroll_search_dialog(&mut self, dy: f32) {
         let list = self.shown_list().list;
         let d = &mut self.search_dialog;
-        let max = (d.hits.len() as f32 * PICKER_ROW - list.h).max(0.0);
+        let max = (d.row_count() as f32 * PICKER_ROW - list.h).max(0.0);
         d.scroll = (d.scroll + dy).clamp(0.0, max);
         self.request_redraw();
     }
@@ -1247,7 +1276,11 @@ impl App {
                     self.search_dialog_changed(true);
                 }
             }
-            DialogPart::Body | DialogPart::CallDirection(_) | DialogPart::CallDivider => {}
+            DialogPart::Display(_)
+            | DialogPart::Group(_)
+            | DialogPart::Body
+            | DialogPart::CallDirection(_)
+            | DialogPart::CallDivider => {}
         }
         // 焦点已在三个输入框之一中时留在原处。
         if !matches!(

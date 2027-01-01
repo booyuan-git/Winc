@@ -903,6 +903,7 @@ impl App {
     pub(crate) fn panel_tool_enabled(&self, tool: PanelTool) -> bool {
         match tool {
             PanelTool::Refresh | PanelTool::Layout | PanelTool::More => true,
+            PanelTool::Dock => !self.panels.global.query.text().is_empty(),
             PanelTool::OpenDialog => self.editor.workspace.is_some(),
             PanelTool::Clear | PanelTool::OpenInEditor | PanelTool::CollapseAll => {
                 !self.panels.global.engine.results.is_empty()
@@ -915,6 +916,8 @@ impl App {
             PanelTool::Refresh => t!("workspace-search-tool-refresh"),
             PanelTool::Clear => t!("workspace-search-tool-clear"),
             PanelTool::OpenInEditor => t!("workspace-search-tool-open-in-editor"),
+            PanelTool::Dock if self.result_tab_right(None) => t!("workspace-search-dock-right"),
+            PanelTool::Dock => t!("workspace-search-dock-bottom"),
             PanelTool::OpenDialog => t!("workspace-search-tool-open-dialog"),
             PanelTool::More => t!("workspace-tip-more-actions"),
             PanelTool::Layout if self.search_tree() => t!("workspace-tip-show-as-list"),
@@ -964,6 +967,11 @@ impl App {
                 self.set_focus(Focus::GlobalQuery);
             }
             PanelButton::Tool(PanelTool::OpenInEditor) => self.open_search_results_in_editor(),
+            PanelButton::Tool(PanelTool::Dock) => {
+                if self.panel_tool_enabled(PanelTool::Dock) {
+                    self.dock_search_from_panel();
+                }
+            }
             PanelButton::Tool(PanelTool::OpenDialog) => self.open_search_dialog_from_panel(),
             PanelButton::Tool(PanelTool::Layout) => self.toggle_search_tree(),
             PanelButton::Tool(PanelTool::CollapseAll) => self.toggle_all_results(),
