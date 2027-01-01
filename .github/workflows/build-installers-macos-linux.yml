@@ -7,6 +7,18 @@ on:
         description: "Optional branch or commit to build (defaults to current ref)"
         type: string
         default: ""
+      include_macos_x64:
+        description: "Also build Intel macOS (x64) DMG alongside Apple Silicon (arm64)"
+        type: boolean
+        default: true
+      include_linux_arm64:
+        description: "Also build Linux arm64 packages"
+        type: boolean
+        default: false
+      include_rpm_arch:
+        description: "Also build RPM and Arch Linux packages (slower, pulls extra Docker images)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,12 +30,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
+      matrix: ${{ fromJSON(inputs.include_macos_x64 == false && '{"include":[{"arch":"arm64","target":"aarch64-apple-darwin"}]}' || '{"include":[{"arch":"arm64","target":"aarch64-apple-darwin"},{"arch":"x64","target":"x86_64-apple-darwin"}]}') }}
     env:
       CARGO_INCREMENTAL: 0
       ARCH: ${{ matrix.arch }}
@@ -93,22 +100,12 @@ jobs:
           retention-days: 1
 
   macos-package:
-    name: Package macOS DMG (${{ matrix.arch }})
+    name: Package macOS DMG(s)
     needs: [macos-compile]
     runs-on: macos-26
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
+    timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
-      ARCH: ${{ matrix.arch }}
-      TARGET: ${{ matrix.target }}
       SIGNING_MODE: adhoc
     steps:
       - uses: actions/checkout@v7
@@ -135,57 +132,78 @@ jobs:
         with:
           key: winc-macos-xtask
 
-      - name: Download compiled binaries
+      - name: Download compiled arm64 binaries
         uses: actions/download-artifact@v8
         with:
-          name: macos-compiled-${{ matrix.arch }}
-          path: ${{ runner.temp }}/macos-compiled
+          name: macos-compiled-arm64
+          path: ${{ runner.temp }}/macos-compiled-arm64
 
-      - name: Restore compiled binaries
+      - name: Download compiled x64 binaries
+        if: inputs.include_macos_x64 != false
+        uses: actions/download-artifact@v8
+        with:
+          name: macos-compiled-x64
+          path: ${{ runner.temp }}/macos-compiled-x64
+
+      - name: Bundle and smoke-check DMG(s)
         run: |
-          mkdir -p "target/$TARGET/release"
-          cp "$RUNNER_TEMP/macos-compiled/winc" "$RUNNER_TEMP/macos-compiled/winc-pty" "target/$TARGET/release/"
-          chmod +x "target/$TARGET/release/winc" "target/$TARGET/release/winc-pty"
-
-      - name: Bundle ad-hoc .app
-        run: bash release/macos/package.sh app "$TARGET"
-
-      - name: Create DMG
-        run: bash release/macos/package.sh dmg "$TARGET"
-
-      - name: Smoke-check ad-hoc DMG
-        run: |
-          shopt -s nullglob
-          dmgs=(target/"$TARGET"/release/bundle/dmg/*.dmg)
-          ((${#dmgs[@]} == 1)) || { echo "::error::expected one DMG"; exit 1; }
-          mount="$(mktemp -d)"
-          trap 'hdiutil detach -quiet "$mount" || hdiutil detach -force -quiet "$mount" || true; rmdir "$mount" 2>/dev/null || true' EXIT
-          hdiutil attach -nobrowse -noautoopen -readonly -quiet -mountpoint "$mount" "${dmgs[0]}"
-          apps=("$mount"/*.app)
-          ((${#apps[@]} == 1)) || { echo "::error::expected one .app inside DMG"; exit 1; }
-          expected_arch=$([[ "$ARCH" == arm64 ]] && echo arm64 || echo x86_64)
-          for bin in "${apps[0]}/Contents/MacOS/winc" "${apps[0]}/Contents/MacOS/winc-pty"; do
-            archs="$(lipo -archs "$bin")"
-            echo "$(basename "$bin"): $archs"
-            [[ "$archs" == "$expected_arch" ]] || { echo "::error::expected $expected_arch, got $archs"; exit 1; }
-          done
-          codesign --verify --deep --strict --verbose=2 "${apps[0]}"
-
-      - name: Stage macOS artifact
-        run: |
-          out="$RUNNER_TEMP/winc-installer-macos-$ARCH"
+          out="$RUNNER_TEMP/winc-installer-macos"
           mkdir -p "$out"
-          cp target/"$TARGET"/release/bundle/dmg/*.dmg "$out/"
+          arches=(arm64)
+          if [[ "${{ inputs.include_macos_x64 }}" != "false" ]]; then
+            arches+=(x64)
+          fi
+          for arch in "${arches[@]}"; do
+            if [[ "$arch" == "arm64" ]]; then
+              target="aarch64-apple-darwin"
+              expected_arch="arm64"
+            else
+              target="x86_64-apple-darwin"
+              expected_arch="x86_64"
+            fi
+            echo "=== Packaging macOS $arch ($target) ==="
+            mkdir -p "target/$target/release"
+            cp "$RUNNER_TEMP/macos-compiled-$arch/winc" "$RUNNER_TEMP/macos-compiled-$arch/winc-pty" "target/$target/release/"
+            chmod +x "target/$target/release/winc" "target/$target/release/winc-pty"
+            bash release/macos/package.sh app "$target"
+            bash release/macos/package.sh dmg "$target"
+
+            shopt -s nullglob
+            dmgs=(target/"$target"/release/bundle/dmg/*.dmg)
+            ((${#dmgs[@]} == 1)) || { echo "::error::expected one DMG for $arch"; exit 1; }
+            mount="$(mktemp -d)"
+            hdiutil attach -nobrowse -noautoopen -readonly -quiet -mountpoint "$mount" "${dmgs[0]}"
+            apps=("$mount"/*.app)
+            if ((${#apps[@]} != 1)); then
+              hdiutil detach -force -quiet "$mount" || true
+              echo "::error::expected one .app inside DMG for $arch"
+              exit 1
+            fi
+            for bin in "${apps[0]}/Contents/MacOS/winc" "${apps[0]}/Contents/MacOS/winc-pty"; do
+              got="$(lipo -archs "$bin")"
+              echo "$(basename "$bin"): $got"
+              if [[ "$got" != "$expected_arch" ]]; then
+                hdiutil detach -force -quiet "$mount" || true
+                echo "::error::expected $expected_arch, got $got"
+                exit 1
+              fi
+            done
+            codesign --verify --deep --strict --verbose=2 "${apps[0]}"
+            hdiutil detach -quiet "$mount" || hdiutil detach -force -quiet "$mount"
+            rmdir "$mount" 2>/dev/null || true
+
+            cp "${dmgs[0]}" "$out/"
+          done
           ls -lh "$out"
 
       - name: Upload macOS DMG artifact
         uses: actions/upload-artifact@v7
         with:
-          name: winc-installer-macos-${{ matrix.arch }}
-          path: ${{ runner.temp }}/winc-installer-macos-${{ matrix.arch }}
+          name: winc-installer-macos
+          path: ${{ runner.temp }}/winc-installer-macos
           compression-level: 0
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
 
   linux-installer:
     name: Build Linux packages (${{ matrix.arch }})
@@ -193,14 +211,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-          - arch: arm64
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
+      matrix: ${{ fromJSON(inputs.include_linux_arm64 == true && '{"include":[{"arch":"x64","os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"},{"arch":"arm64","os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu"}]}' || '{"include":[{"arch":"x64","os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"}]}') }}
     env:
       CARGO_INCREMENTAL: 0
       ARCH: ${{ matrix.arch }}
@@ -254,9 +265,11 @@ jobs:
         run: bash release/linux/package.sh "$TARGET"
 
       - name: Bundle and verify RPM package
+        if: inputs.include_rpm_arch == true
         run: bash release/linux/rpm/package.sh "$TARGET"
 
       - name: Bundle and verify Arch package
+        if: inputs.include_rpm_arch == true
         continue-on-error: true
         run: bash release/linux/arch/package.sh "$TARGET"
 
@@ -300,4 +313,4 @@ jobs:
           path: ${{ runner.temp }}/winc-installer-linux-${{ matrix.arch }}
           compression-level: 0
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
