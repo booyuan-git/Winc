@@ -7,6 +7,19 @@ on:
         description: "Optional branch or commit to build (defaults to current ref)"
         type: string
         default: ""
+      macos_runner:
+        description: "macOS runner for DMG packaging (Intel avoids arm64 queue timeouts)"
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-15-intel
+          - macos-26
+          - macos-15
+        default: macos-26-intel
+      reuse_macos_run_id:
+        description: "Optional previous run ID to reuse macos-compiled-* artifacts (skips Linux & compile)"
+        type: string
+        default: ""
       include_macos_x64:
         description: "Also build Intel macOS (x64) DMG alongside Apple Silicon (arm64)"
         type: boolean
@@ -22,10 +35,12 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   macos-compile:
     name: Compile macOS (${{ matrix.arch }})
+    if: inputs.reuse_macos_run_id == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -102,7 +117,8 @@ jobs:
   macos-package:
     name: Package macOS DMG(s)
     needs: [macos-compile]
-    runs-on: macos-26
+    if: always() && (needs.macos-compile.result == 'success' || (inputs.reuse_macos_run_id != '' && needs.macos-compile.result == 'skipped'))
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
@@ -122,7 +138,6 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.99.1"
-          targets: aarch64-apple-darwin
 
       - name: Set toolchain env
         run: echo "RUSTUP_TOOLCHAIN=${{ steps.rust.outputs.name }}" >> "$GITHUB_ENV"
@@ -137,6 +152,8 @@ jobs:
         with:
           name: macos-compiled-arm64
           path: ${{ runner.temp }}/macos-compiled-arm64
+          run-id: ${{ inputs.reuse_macos_run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Download compiled x64 binaries
         if: inputs.include_macos_x64 != false
@@ -144,13 +161,17 @@ jobs:
         with:
           name: macos-compiled-x64
           path: ${{ runner.temp }}/macos-compiled-x64
+          run-id: ${{ inputs.reuse_macos_run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Bundle and smoke-check DMG(s)
+        env:
+          INCLUDE_MACOS_X64: ${{ inputs.include_macos_x64 }}
         run: |
           out="$RUNNER_TEMP/winc-installer-macos"
           mkdir -p "$out"
           arches=(arm64)
-          if [[ "${{ inputs.include_macos_x64 }}" != "false" ]]; then
+          if [[ "$INCLUDE_MACOS_X64" != "false" ]]; then
             arches+=(x64)
           fi
           for arch in "${arches[@]}"; do
@@ -207,6 +228,7 @@ jobs:
 
   linux-installer:
     name: Build Linux packages (${{ matrix.arch }})
+    if: inputs.reuse_macos_run_id == ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
