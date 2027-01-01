@@ -709,7 +709,7 @@ impl App {
             }
             Target::MarkdownToc(crate::app::preview::markdown::TocTarget::Divider) => {
                 let size = self.preview.markdown.toc_list.card.w;
-                self.pointer.drag = Drag::MarkdownTocDivider { start: x, size };
+                self.pointer.drag = Drag::MarkdownTocDivider(x, size);
             }
             Target::MarkdownToc(target) => self.press_toc(target),
             Target::MarkdownText(_) => self.click_markdown(x, y),
@@ -733,7 +733,7 @@ impl App {
             Target::PdfOutlineItem(_, page, top) => self.scroll_pdf_to_place(page, top),
             Target::PdfStripDivider => {
                 let size = self.pdf_strip_width(self.preview.pdf.area.w);
-                self.pointer.drag = Drag::PdfStripDivider { start: x, size };
+                self.pointer.drag = Drag::PdfStripDivider(x, size);
             }
             Target::GifToggle => self.toggle_gif(),
             Target::PdfTool(tool) => self.press_pdf_tool(tool),

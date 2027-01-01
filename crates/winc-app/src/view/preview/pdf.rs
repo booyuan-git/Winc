@@ -10,7 +10,7 @@
 
 use cpui_render::{Font, Frame, Rect};
 
-use crate::app::preview::pdf::{GAP, PdfTool, ZOOM_RANGE, spread_of};
+use crate::app::preview::pdf::{GAP, PdfTool, STRIP_HEADER, ZOOM_RANGE, spread_of};
 use crate::app::{App, Hover};
 use winc_theme::{Palette, RADIUS_POPUP};
 
@@ -23,8 +23,6 @@ fn page_bg(p: &Palette, dark_pages: bool) -> cpui_render::Color {
     }
 }
 
-/// Height of the Pages / Chapters tab header at the top of the left strip (logical pixels).
-const STRIP_HEADER: f32 = 30.0;
 /// Row height for each outline entry in the chapters list (logical pixels).
 const OUTLINE_ROW: f32 = 24.0;
 /// 缩略图的宽度（逻辑像素）：A4 页在该宽度下高约 136，一屏可显示五六页。
@@ -53,10 +51,15 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
         .active()
         .is_some_and(|d| d.unsupported == Some(winc_editor::Unsupported::Pptx));
     let dark_pages = p.dark && !app.state.pdf_original_colors && !is_pptx;
-    let fit_page = app.state.pdf_fit_page;
-    let two_page = app.state.pdf_two_page && !is_pptx;
-    let outline_tab = app.state.pdf_outline_tab;
-    let paged = app.state.pdf_paged;
+    // PPTX 和 LaTeX 也借用 PDF 渲染器，但没有切换阅读模式的按钮。
+    let is_pdf = app
+        .editor
+        .active()
+        .is_some_and(|d| d.unsupported == Some(winc_editor::Unsupported::Pdf));
+    let fit_page = is_pdf && app.state.pdf_fit_page;
+    let two_page = is_pdf && app.state.pdf_two_page;
+    let outline_tab = is_pdf && app.state.pdf_outline_tab;
+    let paged = is_pdf && app.state.pdf_paged;
     let has_outline = app
         .preview
         .pdf

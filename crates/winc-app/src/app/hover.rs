@@ -233,6 +233,7 @@ impl Hover {
                 | Hover::Tab(..)
                 | Hover::TabList
                 | Hover::Preview(_)
+                | Hover::PdfTool(_)
                 | Hover::GifToggle
                 | Hover::Problem(_)
                 | Hover::BarButton(_)

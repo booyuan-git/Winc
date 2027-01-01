@@ -202,7 +202,7 @@ impl App {
             CursorIcon::Default
         } else if matches!(
             self.pointer.drag,
-            Drag::ImageResize | Drag::MarkdownTocDivider { .. } | Drag::PdfStripDivider { .. }
+            Drag::ImageResize | Drag::MarkdownTocDivider(..) | Drag::PdfStripDivider(..)
         ) || matches!(
             self.pointer.hover,
             Hover::ImageHandle
