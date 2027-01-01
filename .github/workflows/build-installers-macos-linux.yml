@@ -1,0 +1,303 @@
+name: Build Winc Installers (macOS & Linux)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Optional branch or commit to build (defaults to current ref)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  macos-compile:
+    name: Compile macOS (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+    env:
+      CARGO_INCREMENTAL: 0
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - name: Install Rust toolchain
+        id: rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          targets: ${{ env.TARGET }}
+
+      - name: Ensure target and toolchain env
+        run: |
+          rustup target add "$TARGET"
+          echo "RUSTUP_TOOLCHAIN=${{ steps.rust.outputs.name }}" >> "$GITHUB_ENV"
+
+      - name: Restore macOS SDK cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/macos-cross-sdk-cache
+          key: macos-cross-sdk-a4c4c3e8
+
+      - name: Setup macOS cross toolchain
+        uses: ShintoKosei/macos-cross-action/actions/setup@a4c4c3e84a9d6df1bd506a610ba6386792dfc956 # v1.2.0
+        with:
+          accept-apple-sdk-license: "true"
+          deployment-target: "11.0"
+          install-codesign-shim: "false"
+          sdk-cache-dir: ${{ runner.temp }}/macos-cross-sdk-cache
+          work-dir: ${{ runner.temp }}/macos-cross
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: winc-macos-${{ matrix.arch }}
+
+      - name: Compile winc and winc-pty
+        run: cargo build --release --locked --target "$TARGET" -p winc -p winc-pty
+
+      - name: Check compiled Mach-O binaries
+        run: |
+          expected_arch=$([[ "$ARCH" == arm64 ]] && echo arm64 || echo x86_64)
+          for binary in "target/$TARGET/release/winc" "target/$TARGET/release/winc-pty"; do
+            desc="$(file -b "$binary")"
+            echo "$(basename "$binary"): $desc"
+            echo "$desc" | grep -Eq "Mach-O 64-bit (executable $expected_arch|$expected_arch executable)"
+          done
+
+      - name: Stage compiled binaries
+        run: |
+          out="$RUNNER_TEMP/macos-compiled"
+          mkdir -p "$out"
+          cp "target/$TARGET/release/winc" "target/$TARGET/release/winc-pty" "$out/"
+
+      - name: Upload compiled macOS binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-compiled-${{ matrix.arch }}
+          path: ${{ runner.temp }}/macos-compiled
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  macos-package:
+    name: Package macOS DMG (${{ matrix.arch }})
+    needs: [macos-compile]
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+    env:
+      CARGO_INCREMENTAL: 0
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      SIGNING_MODE: adhoc
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.12.1"
+          package-manager-cache: false
+
+      - name: Install Rust toolchain
+        id: rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          targets: aarch64-apple-darwin
+
+      - name: Set toolchain env
+        run: echo "RUSTUP_TOOLCHAIN=${{ steps.rust.outputs.name }}" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: winc-macos-xtask
+
+      - name: Download compiled binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: macos-compiled-${{ matrix.arch }}
+          path: ${{ runner.temp }}/macos-compiled
+
+      - name: Restore compiled binaries
+        run: |
+          mkdir -p "target/$TARGET/release"
+          cp "$RUNNER_TEMP/macos-compiled/winc" "$RUNNER_TEMP/macos-compiled/winc-pty" "target/$TARGET/release/"
+          chmod +x "target/$TARGET/release/winc" "target/$TARGET/release/winc-pty"
+
+      - name: Bundle ad-hoc .app
+        run: bash release/macos/package.sh app "$TARGET"
+
+      - name: Create DMG
+        run: bash release/macos/package.sh dmg "$TARGET"
+
+      - name: Smoke-check ad-hoc DMG
+        run: |
+          shopt -s nullglob
+          dmgs=(target/"$TARGET"/release/bundle/dmg/*.dmg)
+          ((${#dmgs[@]} == 1)) || { echo "::error::expected one DMG"; exit 1; }
+          mount="$(mktemp -d)"
+          trap 'hdiutil detach -quiet "$mount" || hdiutil detach -force -quiet "$mount" || true; rmdir "$mount" 2>/dev/null || true' EXIT
+          hdiutil attach -nobrowse -noautoopen -readonly -quiet -mountpoint "$mount" "${dmgs[0]}"
+          apps=("$mount"/*.app)
+          ((${#apps[@]} == 1)) || { echo "::error::expected one .app inside DMG"; exit 1; }
+          expected_arch=$([[ "$ARCH" == arm64 ]] && echo arm64 || echo x86_64)
+          for bin in "${apps[0]}/Contents/MacOS/winc" "${apps[0]}/Contents/MacOS/winc-pty"; do
+            archs="$(lipo -archs "$bin")"
+            echo "$(basename "$bin"): $archs"
+            [[ "$archs" == "$expected_arch" ]] || { echo "::error::expected $expected_arch, got $archs"; exit 1; }
+          done
+          codesign --verify --deep --strict --verbose=2 "${apps[0]}"
+
+      - name: Stage macOS artifact
+        run: |
+          out="$RUNNER_TEMP/winc-installer-macos-$ARCH"
+          mkdir -p "$out"
+          cp target/"$TARGET"/release/bundle/dmg/*.dmg "$out/"
+          ls -lh "$out"
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: winc-installer-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/winc-installer-macos-${{ matrix.arch }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+
+  linux-installer:
+    name: Build Linux packages (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - arch: arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    env:
+      CARGO_INCREMENTAL: 0
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26.12.1"
+          package-manager-cache: false
+
+      - name: Install Rust toolchain
+        id: rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          targets: ${{ env.TARGET }}
+
+      - name: Set toolchain env
+        run: echo "RUSTUP_TOOLCHAIN=${{ steps.rust.outputs.name }}" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: winc-linux-${{ matrix.arch }}
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev desktop-file-utils squashfs-tools patchelf
+
+      - name: Compile winc, winc-pty, and icons (glibc baseline)
+        run: |
+          bash release/linux/baseline.sh cargo build --release --locked --target "$TARGET" -p winc -p winc-pty
+          bash release/linux/baseline.sh cargo xtask icons "target/$TARGET/release/bundle/icons"
+
+      - name: Verify glibc baseline
+        run: bash release/linux/verify-baseline.sh "target/$TARGET/release/winc" "target/$TARGET/release/winc-pty"
+
+      - name: Prepare native packaging tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node release/linux/download-tools.mjs
+
+      - name: Bundle deb and AppImage
+        env:
+          LINUXDEPLOY_DEBUG_LOG: ${{ runner.temp }}/linuxdeploy.log
+        run: bash release/linux/package.sh "$TARGET"
+
+      - name: Bundle and verify RPM package
+        run: bash release/linux/rpm/package.sh "$TARGET"
+
+      - name: Bundle and verify Arch package
+        continue-on-error: true
+        run: bash release/linux/arch/package.sh "$TARGET"
+
+      - name: Verify AppImage and deb
+        run: |
+          shopt -s nullglob
+          images=(target/"$TARGET"/release/bundle/appimage/*.AppImage)
+          ((${#images[@]} == 1)) || { echo "::error::expected one AppImage"; exit 1; }
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+          (cd "$workdir" && "$GITHUB_WORKSPACE/${images[0]}" --appimage-extract >/dev/null 2>&1)
+          test -x "$workdir/squashfs-root/usr/bin/winc"
+          test -x "$workdir/squashfs-root/usr/bin/winc-pty"
+          if find "$workdir/squashfs-root/usr/lib" -name 'libwayland*' -print -quit | grep -q .; then
+            echo "::error::AppImage bundles Wayland libraries"
+            exit 1
+          fi
+          dpkg-deb --info target/"$TARGET"/release/bundle/deb/*.deb
+          dpkg-deb --contents target/"$TARGET"/release/bundle/deb/*.deb | tee "$RUNNER_TEMP/deb-contents"
+          grep -q ./usr/bin/winc "$RUNNER_TEMP/deb-contents"
+          grep -q ./usr/bin/winc-pty "$RUNNER_TEMP/deb-contents"
+
+      - name: Stage Linux artifacts
+        run: |
+          out="$RUNNER_TEMP/winc-installer-linux-$ARCH"
+          mkdir -p "$out"
+          shopt -s nullglob
+          for f in \
+            target/"$TARGET"/release/bundle/deb/*.deb \
+            target/"$TARGET"/release/bundle/appimage/*.AppImage \
+            target/"$TARGET"/release/bundle/rpm/*.rpm \
+            target/"$TARGET"/release/bundle/arch/*.pkg.tar.zst; do
+            cp "$f" "$out/"
+          done
+          ls -lh "$out"
+
+      - name: Upload Linux packages artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: winc-installer-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/winc-installer-linux-${{ matrix.arch }}
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
